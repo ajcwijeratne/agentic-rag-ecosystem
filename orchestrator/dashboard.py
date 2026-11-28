@@ -24,6 +24,7 @@ errors. Manage content by adding, editing, or deleting notes in Obsidian.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -1964,32 +1965,29 @@ def _sched_minutes(timestr: str) -> int | None:
     return None
 
 
-def _daily_schedule() -> list[dict[str, Any]]:
+def _latest_daily_note(on_or_before: date) -> tuple[date, Path] | None:
+    """The most recent dated note in 04_Daily on or before the given day."""
     root = _vault_root()
     if not root:
-        return []
+        return None
     base = root / DAILY_FOLDER
     if not base.is_dir():
-        return []
-    today = date.today()
+        return None
     chosen: tuple[date, Path] | None = None
     for md in base.rglob("*.md"):
         m = _DAILY_NAME_RE.search(md.stem)
         if not m:
             continue
         d = _to_date(m.group(1))
-        if not d or d > today:                 # ignore future-dated notes
+        if not d or d > on_or_before:          # ignore future-dated notes
             continue
         if chosen is None or d > chosen[0]:
             chosen = (d, md)
-    if chosen is None:
-        return []
-    note_date, note_path = chosen
-    try:
-        text = note_path.read_text(encoding="utf-8")
-    except Exception:
-        return []
+    return chosen
 
+
+def _schedule_items(text: str, flag_now: bool) -> list[dict[str, Any]]:
+    """Timed bullets under the first "Schedule" heading of a daily note."""
     # Collect the body of the first "Schedule" heading until the next heading.
     body: list[str] = []
     in_section = False
@@ -2040,7 +2038,7 @@ def _daily_schedule() -> list[dict[str, Any]]:
         })
 
     # Flag the current/most-recent block, only for today's note.
-    if note_date == today:
+    if flag_now:
         now_min = datetime.now().hour * 60 + datetime.now().minute
         cur = None
         for i, it in enumerate(items):
@@ -2049,8 +2047,117 @@ def _daily_schedule() -> list[dict[str, Any]]:
         if cur is not None:
             items[cur]["now"] = True
     for it in items:
-        it.pop("_min", None)
+        it["start_min"] = it.pop("_min", None)
     return items
+
+
+def _daily_schedule() -> list[dict[str, Any]]:
+    chosen = _latest_daily_note(date.today())
+    if chosen is None:
+        return []
+    note_date, note_path = chosen
+    try:
+        text = note_path.read_text(encoding="utf-8")
+    except Exception:
+        return []
+    items = _schedule_items(text, flag_now=note_date == date.today())
+    for it in items:
+        it.pop("start_min", None)
+    return items
+
+
+# ── Today feed (Phase 3, 29 Nov 2026) ──────────────────────────────────
+# The Today cards beside the Radial show the Daily Planner's work alongside
+# the Google records: today's schedule from today's daily note, and the vault
+# tasks that matter today. It reads the vault the same way the Schedule tab
+# (/productivity/overview) does, but only what Today needs, and keeps the
+# result for a minute because the Today cards refresh every minute.
+#   today    due today, scheduled today, or undated in today's daily note
+#   carried  meeting actions (#wispr/mine or #wispr/check) scheduled on an
+#            earlier day and still open; the daily note's Meeting Actions
+#            section rolls these forward the same way
+#   overdue  due before today, most recent first
+#   week     due, or scheduled, in the next 7 days
+# Undated #wispr/backlog items are left out, as the daily note leaves them out.
+# Nothing here is sent to a model; it is read for the page only.
+_TODAY_TTL = 50.0
+_today_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _today_invalidate() -> None:
+    _today_cache.clear()
+
+
+def _today_vault(today: date | None = None) -> dict[str, Any]:
+    today = today or date.today()
+    empty = {"vault": False, "date": today.isoformat(), "note": None, "schedule": [],
+             "tasks": [], "week": [],
+             "counts": {"today": 0, "carried": 0, "overdue": 0, "week": 0, "meeting": 0, "due": 0}}
+    root = _vault_root()
+    if not root or not root.is_dir():
+        return empty
+    end7 = today + timedelta(days=7)
+    chosen = _latest_daily_note(today)
+    note_path = chosen[1] if chosen and chosen[0] == today else None
+    note_rel = note_path.relative_to(root).as_posix() if note_path else None
+    schedule: list[dict[str, Any]] = []
+    if note_path:
+        try:
+            schedule = _schedule_items(note_path.read_text(encoding="utf-8"), flag_now=True)
+        except Exception:
+            schedule = []
+    due_today, carried, overdue, week = [], [], [], []
+    for md in root.rglob("*.md"):
+        rel = md.relative_to(root).parts
+        if rel and rel[0] in PROD_EXCLUDE_DIRS:
+            continue
+        try:
+            text = md.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        relpath = md.relative_to(root).as_posix()
+        in_note = relpath == note_rel
+        for line in text.splitlines():
+            m = _OPEN_TASK_RE.match(line)
+            if not m:
+                continue
+            raw = m.group(1)
+            if "\U0001F501" in raw or "daily" in raw.lower():
+                continue
+            low = raw.lower()
+            due, sched = _task_dates(raw)
+            if "#wispr/backlog" in low and not due:
+                continue
+            meeting = "#wispr/mine" in low or "#wispr/check" in low
+            plabel, prank = _task_priority(raw)
+            origin = ("meeting" if meeting or relpath.startswith("10_Meetings/")
+                      else "daily" if relpath.startswith(DAILY_FOLDER + "/") else "vault")
+            row = {"text": _clean_task(raw) or raw.strip(), "src": md.stem, "path": relpath, "raw": line,
+                   "due": due.isoformat() if due else None, "sched": sched.isoformat() if sched else None,
+                   "prio": plabel, "origin": origin, "confirm": "#wispr/check" in low}
+            if due and due < today:
+                overdue.append({**row, "when": "overdue", "_k": due})
+            elif due == today or (not due and sched == today) or (in_note and not due and not sched):
+                due_today.append({**row, "when": "today", "_k": (-prank, row["text"].lower())})
+            elif meeting and not due and sched and sched < today:
+                carried.append({**row, "when": "carried", "_k": sched})
+            elif (due and today < due <= end7) or (not due and sched and today < sched <= end7):
+                week.append({**row, "when": "week", "_k": due or sched})
+
+    def _fin(rows: list[dict[str, Any]], reverse: bool = False, n: int = 40) -> list[dict[str, Any]]:
+        rows.sort(key=lambda r: r["_k"], reverse=reverse)
+        for r in rows:
+            r.pop("_k", None)
+        return rows[:n]
+
+    every = due_today + carried + overdue
+    counts = {"today": len(due_today), "carried": len(carried), "overdue": len(overdue), "week": len(week),
+              # per Today card: meeting actions, and everything else due or overdue
+              "meeting": sum(1 for r in every if r["origin"] == "meeting"),
+              "due": sum(1 for r in every if r["origin"] != "meeting")}
+    return {"vault": True, "date": today.isoformat(), "note": note_rel, "schedule": schedule,
+            "tasks": _fin(due_today) + _fin(carried, reverse=True) + _fin(overdue, reverse=True),
+            "week": _fin(week), "counts": counts}
 
 
 # ── Time tracked ─────────────────────────────────────────────────────────────
@@ -2434,6 +2541,19 @@ async def productivity_overview() -> dict[str, Any]:
     }
 
 
+@router.get("/productivity/today")
+async def productivity_today() -> dict[str, Any]:
+    """Daily Planner schedule and vault tasks for the Today cards."""
+    key = date.today().isoformat()
+    hit = _today_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _TODAY_TTL:
+        return hit[1]
+    val = await asyncio.to_thread(_today_vault)
+    _today_cache.clear()
+    _today_cache[key] = (time.monotonic(), val)
+    return val
+
+
 class CaptureIn(BaseModel):
     text: str
     type: str = "task"   # 'task' | 'capture'
@@ -2468,6 +2588,7 @@ async def productivity_capture(body: CaptureIn) -> dict[str, Any]:
             f"## RAW THOUGHT\n{text}\n\n## WHY THIS MIGHT MATTER\n\n## NEXT STEP\n\n",
             encoding="utf-8",
         )
+        _today_invalidate()
         audit_log("vault.capture.create",
                   {"path": fn.relative_to(root).as_posix(), "chars": len(text)})
         return {"ok": True, "mode": "capture", "file": fn.name}
@@ -2500,6 +2621,7 @@ async def productivity_capture(body: CaptureIn) -> dict[str, Any]:
         )
         audit_log("vault.task.append",
                   {"path": note.relative_to(root).as_posix(), "line": line, "backup": None})
+    _today_invalidate()
     return {"ok": True, "mode": "task", "file": note.name}
 
 
@@ -2556,6 +2678,7 @@ async def task_update(body: TaskOpIn) -> dict[str, Any]:
         target.write_text("\n".join(lines), encoding="utf-8")
     except Exception as e:
         return {"ok": False, "error": f"Write failed: {e}"}
+    _today_invalidate()
     audit_log("vault.task.update",
               {"path": target.relative_to(root).as_posix(), "op": body.op,
                "before": before, "after": new_raw, "backup": backup})

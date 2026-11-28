@@ -361,6 +361,8 @@
     .td-row button{min-height:30px;padding:3px 9px;border-radius:7px;border:1px solid var(--border);background:transparent;color:var(--ink);font-size:11.5px;cursor:pointer}
     .td-empty{font-size:12.5px;color:var(--muted)}
     .td-adv{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--muted)}
+    .td-row.now .tm,.td-row.now>div>div:first-child{color:var(--gold,#f4b23f)}
+    .td-more{margin-top:6px;background:none;border:0;padding:4px 0;color:var(--accent);font-size:12px;cursor:pointer}
     .cc-stamp{margin-left:auto;font-family:'IBM Plex Mono',monospace;font-size:10.5px;font-weight:400;color:var(--muted);white-space:nowrap}
     .td-cap{display:flex;gap:8px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:6px 8px 6px 12px}
     .td-cap input{flex:1 1 auto;min-width:0;min-height:36px;border:0;background:transparent;color:var(--ink);font-size:14px;outline:none}
@@ -557,7 +559,7 @@ const JOB_ICONS = {
   system: <svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 16v-4M12 16V8M16 16v-2" strokeLinecap="round"/></svg>,
 };
 const JOBS = [
-  {key:'today',   label:'Today',   tabs:[['overview','Overview'],['productivity','Schedule'],['brief','Daily brief']]},
+  {key:'today',   label:'Today',   tabs:[['overview','Overview'],['productivity','Planner'],['brief','Daily brief']]},
   {key:'ask',     label:'Ask',     tabs:[['chat','Chat'],['departments','Dispatch']]},
   {key:'approve', label:'Approve', tabs:[['approvals','Queue'],['harness-proposals','Self-improve']]},
   {key:'work',    label:'Work',    tabs:[['library','Documents'],['content','Content'],['production','Production'],['media','Media'],['engagements','Engagements'],['intel','Sector intel'],['operating','Plans'],['outputs','Outputs']]},
@@ -5051,62 +5053,135 @@ function ApxBar({ view, setView, VIEW_LABELS, sessionCost, voice, advanced, setA
 
 /* ---- Today data (Phase 3): records, approvals waiting, Google link; every 60 s ---- */
 function useToday(){
-  const [d,setD]=useState({records:null,approvals:null,google:null,at:0,err:false});
+  const [d,setD]=useState({records:null,vault:null,approvals:null,google:null,at:0,err:false});
   const load=useCallback(async()=>{
     const get=async u=>{ try{ const r=await fetch(`${API}${u}`); return r.ok?await r.json():null; }catch(e){ return null; } };
-    const [rec,gov,props,g]=await Promise.all([get('/records/today'),get('/governance/pending'),get('/harness/proposals?status=pending'),get('/google/status')]);
+    const [rec,vault,gov,props,g]=await Promise.all([get('/records/today'),get('/productivity/today'),get('/governance/pending'),get('/harness/proposals?status=pending'),get('/google/status')]);
     const gi=gov?(Array.isArray(gov)?gov:(gov.items||[])):[];
     const pi=props?(Array.isArray(props)?props:(props.items||[])):[];
-    setD({records:rec, approvals:[...gi.map(x=>x.title||x.target_id), ...pi.map(x=>x.failure_pattern||'Self-improve rule')], google:g, at:Date.now(), err:!rec});
+    setD({records:rec, vault, approvals:[...gi.map(x=>x.title||x.target_id), ...pi.map(x=>x.failure_pattern||'Self-improve rule')], google:g, at:Date.now(), err:!rec && !vault});
   },[]);
   useEffect(()=>{ load(); const iv=setInterval(()=>{ if(!document.hidden) load(); },60000); return ()=>clearInterval(iv); },[load]);
   return {...d, reload:load};
+}
+
+/* Today merges two sources (29 Nov 2026): the Google records (calendar,
+   commitments read from mail) and the Daily Planner in Obsidian (today's
+   schedule, tasks due, meeting actions), from /productivity/today. */
+const _todayISO=()=>{ const n=new Date(); return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`; };
+const _normTitle=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+function mergeSchedule(vault, meetings){
+  const rows=[];
+  for(const s of (vault&&vault.schedule)||[]){
+    const [start,end]=String(s.time||'').split(/\s*[-–—]\s*/);
+    rows.push({key:'p'+rows.length, min:s.start_min, tm:start||s.time, title:s.title, sub:[end?'until '+end:'', s.meta].filter(Boolean).join(' · '), src:'planner'});
+  }
+  for(const m of meetings||[]){
+    const allDay=!m.start_at||m.start_at.length===10;
+    let min=null, tm='all day';
+    if(!allDay){ try{ const dt=new Date(m.start_at); min=dt.getHours()*60+dt.getMinutes(); tm=dt.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false}); }catch(e){} }
+    const t=_normTitle(m.title);
+    const dup=rows.some(r=>r.src==='planner' && r.min===min && (_normTitle(r.title).includes(t)||t.includes(_normTitle(r.title))));
+    if(!dup) rows.push({key:'g'+m.record_id, min, tm, title:m.title, sub:m.location||'', src:'google', rec:m});
+  }
+  rows.sort((x,y)=>(x.min==null?-1:x.min)-(y.min==null?-1:y.min));
+  const now=new Date(), nm=now.getHours()*60+now.getMinutes();
+  let cur=-1; rows.forEach((r,i)=>{ if(r.min!=null && r.min<=nm) cur=i; });
+  if(cur>=0) rows[cur].now=true;
+  return rows;
 }
 
 function TodayBlocks({ t, setView }){
   const advanced = useAdvanced();
   const [busy,setBusy]=useState('');
   const r=t.records||{};
-  const fmtTime=v=>{ if(!v) return ''; if(v.length===10) return 'all day';
-    try{ return new Date(v).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}); }catch(e){ return v; } };
-  const fmtDay=v=>{ if(!v) return ''; try{ return new Date(v.length===10?v+'T00:00':v).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'}); }catch(e){ return v; } };
-  const done=async(rec,status)=>{
+  const v=t.vault;
+  const today=_todayISO();
+  const fmtDay=x=>{ if(!x) return ''; try{ return new Date(x.length===10?x+'T00:00':x).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'}); }catch(e){ return x; } };
+  const recDone=async(rec,status)=>{
     setBusy(rec.record_id);
     try{ await fetch(`${API}/records/${rec.record_id}/status`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})}); }catch(e){}
     setBusy(''); t.reload();
   };
-  const adv=rec=> advanced && (rec.source_item_id||rec.link) ? <div className="td-adv">{rec.source_item_id}{rec.link?<> · <a href={rec.link} target="_blank" rel="noreferrer">open</a></>:null}</div> : null;
-  const acts=rec=>(<>
-    <button disabled={busy===rec.record_id} onClick={()=>done(rec,'done')}>Done</button>
-    {advanced && <button disabled={busy===rec.record_id} onClick={()=>done(rec,'dismissed')}>Dismiss</button>}
+  const taskDone=async(task)=>{
+    const id='v:'+task.path+task.raw; setBusy(id);
+    try{ await fetch(`${API}/productivity/task/update`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:task.path,raw:task.raw,op:'toggle_done'})}); }catch(e){}
+    setBusy(''); t.reload();
+  };
+  const recAdv=rec=> advanced && (rec.source_item_id||rec.link) ? <div className="td-adv">{rec.source_item_id}{rec.link?<> · <a href={rec.link} target="_blank" rel="noreferrer">open</a></>:null}</div> : null;
+  const recActs=rec=>(<>
+    <button disabled={busy===rec.record_id} onClick={()=>recDone(rec,'done')}>Done</button>
+    {advanced && <button disabled={busy===rec.record_id} onClick={()=>recDone(rec,'dismissed')}>Dismiss</button>}
   </>);
-  const card=(title,items,render,empty,extra)=>(
+  const [shown,setShown]=useState({});         // cards opened to show every row
+  const loading = t.records===null && t.vault===null && !t.err;
+  const card=(title,items,render,empty,opts={})=>{
+    const all=items||[], n=Math.max(opts.count||0, all.length);
+    const max=shown[title] ? all.length : (opts.max||6);
+    return (
     <section className="td-card">
-      <h2 className="td-h">{title}{items&&items.length>0?<span className="n">{items.length}</span>:null}<Stamp at={t.at}/></h2>
-      {t.records===null && !t.err ? <div className="td-empty">Loading…</div>
-        : !items||items.length===0 ? <div className="td-empty">{empty}</div>
-        : items.slice(0,6).map(render)}
-      {extra}
+      <h2 className="td-h">{title}{n>0?<span className="n">{n}</span>:null}<Stamp at={t.at}/></h2>
+      {loading ? <div className="td-empty">Loading…</div>
+        : all.length===0 ? <div className="td-empty">{empty}</div>
+        : all.slice(0,max).map(render)}
+      {all.length>max && <button className="td-more" onClick={()=>setShown(o=>({...o,[title]:true}))}>Show {all.length-max} more</button>}
+      {shown[title] && all.length>(opts.max||6) && <button className="td-more" onClick={()=>setShown(o=>({...o,[title]:false}))}>Show fewer</button>}
+      {shown[title] && n>all.length && <div className="td-empty" style={{marginTop:4}}>{all.length} of {n} shown. The rest are in Obsidian.</div>}
     </section>);
+  };
+
+  // Schedule: today's Daily Planner note plus Google Calendar
+  const sched=mergeSchedule(v, r.meetings);
+  const schedEmpty = v && v.vault && !v.note
+    ? 'No Daily Planner note for today, and nothing in your Google calendar.'
+    : 'Nothing scheduled today.';
+
+  // Due and overdue: vault tasks (not meeting actions) and commitments from mail
+  const vaultRow=(task)=>({kind:'vault', key:'v:'+task.path+task.raw, task, when:task.when,
+    date:task.due||task.sched||today, title:task.text,
+    sub:[task.when==='overdue'?<span key="o" className="od">{'due '+fmtDay(task.due)}</span>:null,
+         task.origin==='daily'?'Daily note':task.origin==='meeting'?('Meeting: '+task.src):task.src,
+         task.prio?task.prio+' priority':null]});
+  const recRow=(c)=>{ const d=(c.due_at||'').slice(0,10); const od=d && d<today;
+    return {kind:'rec', key:'r:'+c.record_id, rec:c, when:od?'overdue':'today', date:d||today, title:c.title,
+      sub:[od||d?<span key="o" className={od?'od':''}>{'due '+fmtDay(c.due_at)}</span>:null, 'Email', c.counterparty||null]}; };
+  const vt=(v&&v.tasks)||[];
+  const dueRows=[...vt.filter(x=>x.origin!=='meeting').map(vaultRow), ...(r.due||[]).map(recRow)];
+  const rank={today:0, overdue:1};
+  dueRows.sort((a,b)=>(rank[a.when]-rank[b.when]) || (a.when==='overdue' ? (b.date<a.date?-1:b.date>a.date?1:0) : 0));
+  const meetRows=vt.filter(x=>x.origin==='meeting').map(task=>({...vaultRow(task),
+    sub:[task.when==='today'?'today':task.sched?'from '+fmtDay(task.sched):null, task.src, task.confirm?'confirm owner':null]}));
+  const weekRows=[...((v&&v.week)||[]).map(task=>({kind:'vault', key:'v:'+task.path+task.raw, task, date:task.due||task.sched, title:task.text,
+      sub:[fmtDay(task.due||task.sched), task.origin==='daily'?'Daily note':task.src, task.prio?task.prio+' priority':null]})),
+    ...(r.upcoming||[]).map(c=>({kind:'rec', key:'r:'+c.record_id, rec:c, date:(c.due_at||'').slice(0,10), title:c.title, sub:[fmtDay(c.due_at),'Email',c.counterparty||null]}))];
+  weekRows.sort((a,b)=>(a.date||'')<(b.date||'')?-1:(a.date||'')>(b.date||'')?1:0);
+
+  const taskRow=row=>(
+    <div key={row.key} className="td-row"><div style={{flex:'1 1 auto',minWidth:0}}><div>{row.title}</div>
+      <div className="sub">{row.sub.filter(Boolean).reduce((acc,x,i)=>i?[...acc,' · ',x]:[x],[])}</div>
+      {row.kind==='rec' ? recAdv(row.rec) : (advanced ? <div className="td-adv">{row.task.path}</div> : null)}</div>
+      {row.kind==='rec' ? recActs(row.rec) : <button disabled={busy===row.key} onClick={()=>taskDone(row.task)}>Done</button>}
+    </div>);
+  const vc=(v&&v.counts)||{};
   const g=t.google;
   const ap=t.approvals||[];
   return (<>
-    {t.err && <div className="td-card"><div className="td-empty">Could not reach the records store. The brain may be restarting.</div></div>}
-    {g && !g.connected && <div className="td-card"><div className="td-empty">Google is not connected, so meetings and mail are missing. See System, Connections.</div></div>}
-    {card('Meetings today', r.meetings, m=>(
-      <div key={m.record_id} className="td-row"><span className="tm">{fmtTime(m.start_at)}</span>
-        <div style={{minWidth:0}}><div>{m.title}</div>{advanced && m.location && <div className="sub">{m.location}</div>}{adv(m)}</div></div>),
-      'Nothing in your calendar today.')}
-    {card('Due and overdue', r.due, c=>(
-      <div key={c.record_id} className="td-row"><div style={{flex:'1 1 auto',minWidth:0}}><div>{c.title}</div>
-        <div className="sub"><span className="od">{c.due_at?('due '+fmtDay(c.due_at)):''}</span>{c.counterparty?' · '+c.counterparty:''}</div>{adv(c)}</div>{acts(c)}</div>),
-      'Nothing due today.')}
-    {r.upcoming && r.upcoming.length>0 && card('Next 7 days', r.upcoming, c=>(
-      <div key={c.record_id} className="td-row"><div style={{flex:'1 1 auto',minWidth:0}}><div>{c.title}</div>
-        <div className="sub">{fmtDay(c.due_at)}{c.counterparty?' · '+c.counterparty:''}</div>{adv(c)}</div>{acts(c)}</div>), '')}
+    {t.err && <div className="td-card"><div className="td-empty">Could not reach the brain. It may be restarting.</div></div>}
+    {g && !g.connected && <div className="td-card"><div className="td-empty">Google is not connected, so Google meetings and mail are missing. See System, Connections.</div></div>}
+    {v && v.vault===false && <div className="td-card"><div className="td-empty">The Obsidian vault was not found on wijerco, so Daily Planner tasks are missing.</div></div>}
+    {card('Schedule today', sched, row=>(
+      <div key={row.key} className={'td-row'+(row.now?' now':'')}><span className="tm">{row.tm}</span>
+        <div style={{minWidth:0}}><div>{row.title}</div>{row.sub && <div className="sub">{row.sub}</div>}
+          {advanced && <div className="td-adv">{row.src==='planner'?'Daily Planner':'Google Calendar'}</div>}</div></div>),
+      schedEmpty, {max:12})}
+    {card('Due and overdue', dueRows, taskRow, 'Nothing due today.',
+      {count:(vc.due||0)+((r.due||[]).length)})}
+    {card('Meeting actions', meetRows, taskRow, 'No open meeting actions.',
+      {count:vc.meeting||0})}
+    {weekRows.length>0 && card('Next 7 days', weekRows, taskRow, '', {count:(vc.week||0)+((r.upcoming||[]).length)})}
     {card('Waiting on others', r.waiting_on, c=>(
       <div key={c.record_id} className="td-row"><div style={{flex:'1 1 auto',minWidth:0}}><div>{c.title}</div>
-        <div className="sub">{c.counterparty||''}{c.due_at?' · due '+fmtDay(c.due_at):''}</div>{adv(c)}</div>{acts(c)}</div>),
+        <div className="sub">{c.counterparty||''}{c.due_at?' · due '+fmtDay(c.due_at):''}</div>{recAdv(c)}</div>{recActs(c)}</div>),
       'Nobody owes you anything right now.')}
     <section className="td-card gold">
       <h2 className="td-h">Waiting for your approval{ap.length>0?<span className="n">{ap.length}</span>:null}<Stamp at={t.at}/></h2>
