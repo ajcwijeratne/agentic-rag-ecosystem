@@ -44,6 +44,10 @@ $dataSrc = Join-Path $RepoRoot "data"
 $dataDst = Join-Path $staging "data"
 if (Test-Path $dataSrc) {
     Copy-Item -Path $dataSrc -Destination $dataDst -Recurse -Force
+    # data\models holds downloaded model files (the search reranker, about
+    # 90 MB, 30 Nov 2026). They download again on demand, so leave them out.
+    $modelsDst = Join-Path $dataDst "models"
+    if (Test-Path $modelsDst) { Remove-Item -Path $modelsDst -Recurse -Force }
     Get-ChildItem $dataDst -Recurse -File | ForEach-Object {
         $manifest.files += @{ path = "data\$($_.FullName.Substring($dataDst.Length+1))"; bytes = $_.Length }
     }

@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -63,6 +65,21 @@ _bm25_corpus:   dict[str, list[str]]  = {}
 _bm25_payloads: dict[str, list[dict]] = {}
 _bm25_model:    dict[str, Any]        = {}
 
+# Keyword search used to be filled only inside the indexer process, so the
+# brain and the local data agent searched by vector alone (found 30 Nov 2026,
+# behind two golden questions every model missed). Each process now loads a
+# collection's texts from Qdrant on first search, and again when the point
+# count changes or the copy is older than BM25_MAX_AGE_SEC.
+BM25_CHECK_SEC:   float = float(os.getenv("BM25_CHECK_SEC", "300"))
+BM25_MAX_AGE_SEC: float = float(os.getenv("BM25_MAX_AGE_SEC", "3600"))
+_bm25_state: dict[str, dict[str, float]] = {}   # collection -> loaded_at, checked_at, count
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.'][a-z0-9]+)*")
+
+
+def _tokenize(text: str) -> list[str]:
+    """Lower-case words and numbers, punctuation dropped: "time:**" is "time"."""
+    return _TOKEN_RE.findall((text or "").lower())
+
 
 def update_bm25_corpus(
     texts: list[str],
@@ -74,7 +91,73 @@ def update_bm25_corpus(
     _bm25_corpus[collection]   = texts
     _bm25_payloads[collection] = payloads
     _bm25_model.pop(collection, None)   # reset so it's rebuilt on next search
+    now = time.monotonic()
+    _bm25_state[collection] = {"loaded_at": now, "checked_at": now, "count": float(len(texts))}
     logger.info(f"[retriever] BM25 corpus updated for '{collection}': {len(texts)} documents")
+
+
+async def _points_count(collection: str) -> int | None:
+    try:
+        async with httpx.AsyncClient() as client:
+            r = await client.get(f"{QDRANT_URL}/collections/{collection}", timeout=10.0)
+            if r.status_code != 200:
+                return None
+            return int((r.json().get("result") or {}).get("points_count") or 0)
+    except Exception:
+        return None
+
+
+async def _scroll_texts(collection: str) -> tuple[list[str], list[dict]]:
+    """Every point's text and payload in a collection, without vectors."""
+    texts: list[str] = []
+    payloads: list[dict] = []
+    offset: Any = None
+    async with httpx.AsyncClient() as client:
+        while True:
+            body: dict[str, Any] = {"limit": 1000, "with_payload": True, "with_vector": False}
+            if offset is not None:
+                body["offset"] = offset
+            r = await client.post(f"{QDRANT_URL}/collections/{collection}/points/scroll", json=body, timeout=60.0)
+            r.raise_for_status()
+            res = r.json().get("result") or {}
+            for pt in res.get("points") or []:
+                payload = pt.get("payload") or {}
+                text = payload.get("text") or ""
+                if text:
+                    texts.append(text)
+                    payloads.append(payload)
+            offset = res.get("next_page_offset")
+            if offset is None:
+                break
+    return texts, payloads
+
+
+async def _ensure_bm25(collection: str) -> None:
+    """Load or refresh this process's keyword corpus for a collection from
+    Qdrant. Never raises: a failure leaves search on vectors alone."""
+    now = time.monotonic()
+    st = _bm25_state.get(collection)
+    if st and now - st["checked_at"] < BM25_CHECK_SEC:
+        return
+    count = await _points_count(collection)
+    if st is not None:
+        st["checked_at"] = now
+    if count is None or count == 0:
+        _bm25_state.setdefault(collection, {"loaded_at": 0.0, "checked_at": now, "count": 0.0})
+        return
+    if st and st.get("count") == count and _bm25_corpus.get(collection) and now - st["loaded_at"] < BM25_MAX_AGE_SEC:
+        return
+    try:
+        texts, payloads = await _scroll_texts(collection)
+    except Exception as exc:
+        logger.warning(f"[retriever] BM25 load failed for '{collection}': {exc}")
+        _bm25_state[collection] = {"loaded_at": 0.0, "checked_at": now, "count": 0.0}
+        return
+    _bm25_corpus[collection] = texts
+    _bm25_payloads[collection] = payloads
+    _bm25_model.pop(collection, None)
+    _bm25_state[collection] = {"loaded_at": now, "checked_at": now, "count": float(count)}
+    logger.info(f"[retriever] BM25 corpus loaded from Qdrant for '{collection}': {len(texts)} documents")
 
 
 def append_bm25_corpus(
@@ -100,7 +183,7 @@ def _get_bm25(collection: str):
         return None
     try:
         from rank_bm25 import BM25Okapi
-        tokenized = [t.lower().split() for t in texts]
+        tokenized = [_tokenize(t) for t in texts]
         _bm25_model[collection] = BM25Okapi(tokenized)
     except Exception as exc:
         logger.warning(f"[retriever] rank_bm25 unavailable: {exc}")
@@ -144,6 +227,11 @@ def _rrf_merge(
         c = dict(items[k_])
         c["_rrf_score"]     = round(scores[k_], 6)
         c["rrf_score"]      = round(scores[k_], 6)
+        # The context assembler orders by "score". Keep the fused order there:
+        # raw BM25 scores (often 5 to 15) would otherwise outrank every vector
+        # score (0.3 to 0.9) whatever the fusion said.
+        c.setdefault("source_score", c.get("score"))
+        c["score"]          = round(scores[k_], 6)
         c["retrieval_mode"] = "rrf"
         result.append(c)
     return result
@@ -199,7 +287,7 @@ def _bm25_search(query: str, top_k: int, collection: str = QDRANT_COLLECTION) ->
         return []
 
     payloads        = _bm25_payloads.get(collection, [])
-    tokenized_query = query.lower().split()
+    tokenized_query = _tokenize(query)
     scores          = bm25.get_scores(tokenized_query)
     top_indices     = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:top_k]
 
@@ -241,6 +329,7 @@ async def search(
     (collection, file, section, modified_at, chunk_id, score, retrieval_mode).
     """
     dense_task     = _dense_search(query, top_k * 2, score_threshold, collection)
+    await _ensure_bm25(collection)
     sparse_results = _bm25_search(query, top_k * 2, collection)    # sync, fast
 
     try:
@@ -264,9 +353,9 @@ async def search(
     if use_reranker and merged:
         ranked = rerank(query=query, chunks=merged, top_k=top_k)
         for c in ranked:
-            if "_rerank_score" in c:
+            if "_rerank_score" in c:          # only when a reranker actually ran
                 c["rerank_score"] = c["_rerank_score"]
-            c["retrieval_mode"] = "rerank"
+                c["retrieval_mode"] = "rerank"
         merged = ranked
     else:
         merged = merged[:top_k]
@@ -307,7 +396,16 @@ def health():
         "status": "ok",
         "service": "retriever",
         "bm25_collections": {c: len(t) for c, t in _bm25_corpus.items()},
+        "reranker": _reranker_status(),
     }
+
+
+def _reranker_status() -> dict:
+    try:
+        from .reranker import status
+        return status()
+    except Exception as exc:
+        return {"backend": "none", "error": str(exc)[:120]}
 
 
 @app.get("/health/deep")

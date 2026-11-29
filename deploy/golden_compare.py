@@ -66,6 +66,8 @@ async def main() -> int:
     load_dotenv(ROOT / ".env")
     from orchestrator import model_policy
 
+    from rag import reranker, retriever
+    print("reranker:", reranker.status()["backend"])
     targets = [("auto", None)] + [(job, model_policy.configured(job)) for job in ("draft", "client")]
     for name, key in targets:
         if name != "auto" and not key:
@@ -76,6 +78,8 @@ async def main() -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"{name} ({key or 'normal routing'}): could not run: {type(exc).__name__}: {str(exc)[:200]}")
             continue
+        if name == "auto":
+            print("keyword index:", {c: len(t) for c, t in retriever._bm25_corpus.items()})
         print(f"{name} ({key or 'normal routing'}): {passed} of {total} passed, US${cost:.4f}")
         for line in lines:
             print(line)
