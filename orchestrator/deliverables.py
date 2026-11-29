@@ -409,6 +409,7 @@ async def _call_agent(department: str, subagent: str | None, query: str,
         conversation_history=[],
         subagent=subagent,
         force_model_key=force_model_key,
+        job="client",
     )
 
 
@@ -1153,8 +1154,10 @@ async def create_deliverable(req: DeliverableCreate, background: BackgroundTasks
         "due": _one_line(req.due, 40),
         "source_deliverable_id": source_id,
     }
+    # Created by hand from the Deliverables drawer: two documents may share a
+    # title (one per client), so the open-title check does not apply here.
     pid = production.create_production(req.title.strip(), (req.project or req.client or None), req.doc_type,
-                                      owner="Command Centre")
+                                      owner="Command Centre", allow_duplicate=True)
     production.update_production(pid, brief={"input": inputs})
 
     fm = {

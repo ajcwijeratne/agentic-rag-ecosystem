@@ -923,6 +923,9 @@ async def create_production(req: ProductionCreateRequest):
         pid = production_store.create_production(
             req.title, req.project, req.format, req.owner, req.publish_targets
         )
+    except production_store.DuplicateProduction as dup:
+        raise HTTPException(status_code=409, detail={
+            "message": str(dup), "production_id": dup.existing.get("production_id")})
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return production_store.get_production(pid)
@@ -1349,6 +1352,31 @@ async def reset_cost():
     return {"status": "cleared"}
 
 
+@app.get("/reports/weekly")
+async def get_weekly_report(week: str | None = None):
+    """The latest weekly report, or a given week (YYYY-Www)."""
+    from . import weekly_report
+    report = weekly_report.load(week) if week else weekly_report.latest()
+    if not report:
+        raise HTTPException(status_code=404, detail="No weekly report yet. The first one is built on Sunday evening.")
+    return {**report, "headline": weekly_report.headline(report), "text": weekly_report.render_text(report)}
+
+
+@app.post("/reports/weekly/preview", dependencies=[Depends(require_admin)])
+async def preview_weekly_report():
+    """This week so far, built now. Not saved and not sent."""
+    from . import weekly_report
+    report = weekly_report.build()
+    return {**report, "headline": weekly_report.headline(report), "text": weekly_report.render_text(report)}
+
+
+@app.get("/models/policy")
+async def get_model_policy():
+    """Which model each kind of agent job uses (Phase 4: draft and client)."""
+    from . import model_policy
+    return model_policy.describe()
+
+
 @app.get("/models")
 async def get_models():
     """Return all models in the registry with availability flags."""
@@ -1359,8 +1387,8 @@ async def get_models():
             "provider":          spec.provider,
             "tier":              spec.tier,
             "available":         spec.is_available(),
-            "cost_input_per_m":  spec.cost_input_per_m,
-            "cost_output_per_m": spec.cost_output_per_m,
+            "cost_input_per_m":  spec.rates()[0],
+            "cost_output_per_m": spec.rates()[1],
             "context_window":    spec.context_window,
             "capabilities":      list(spec.capabilities),
         }

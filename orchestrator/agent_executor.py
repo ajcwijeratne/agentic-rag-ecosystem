@@ -39,9 +39,20 @@ _LOCAL_TOOLS = [
     {
         "name": "create_content_production",
         "description": (
-            "Create a Content Studio production record so the agent team can "
-            "advance it from idea through brief, research, script, asset plan, "
-            "render, review, publish, and measure."
+            "Create a Content Studio production: a short marketing video or "
+            "carousel for WijerCo that the agent team takes from idea through "
+            "brief, research, script, asset plan, render, review, publish and "
+            "measure. Only for these formats: linkedin_short (60-90 s vertical "
+            "LinkedIn video), explainer_carousel (LinkedIn image carousel), "
+            "talking_head_clip (Aaron to camera), policy_briefing (short video "
+            "on a higher-education policy change), course_teaser (video "
+            "promoting a course or program), proposal_walkthrough (video "
+            "walking a client through a WijerCo proposal). Do NOT use it for "
+            "anything else, such as a game, an app, a personal or family "
+            "project, a plan or a written document: answer directly, or write "
+            "an output instead. Client documents go through Deliverables. If an "
+            "open production already has this title it is returned instead of "
+            "a new one."
         ),
         "input_schema": {
             "type": "object",
@@ -58,12 +69,11 @@ _LOCAL_TOOLS = [
                         "course_teaser",
                         "proposal_walkthrough",
                     ],
-                    "description": "Production format.",
-                    "default": "talking_head_clip",
+                    "description": "Production format; must genuinely fit the request.",
                 },
                 "owner": {"type": "string", "description": "Owner name.", "default": "Aaron"},
             },
-            "required": ["title"],
+            "required": ["title", "format"],
         },
     },
     {
@@ -451,12 +461,26 @@ async def _execute_local_tool(func_name: str, args: dict) -> str:
 
     args = args or {}
     if func_name == "create_content_production":
-        pid = production_store.create_production(
-            title=str(args.get("title") or "Untitled production"),
-            project=args.get("project") or "WijerCo",
-            format=args.get("format") or "talking_head_clip",
-            owner=args.get("owner") or "Aaron",
-        )
+        fmt = str(args.get("format") or "").strip()
+        if fmt not in production_store.VIDEO_FORMATS:
+            return json.dumps({
+                "created": False,
+                "error": "format is required and must be one of " + ", ".join(production_store.VIDEO_FORMATS)
+                         + ". If none of them fits the request, do not create a production.",
+            })
+        try:
+            pid = production_store.create_production(
+                title=str(args.get("title") or "Untitled production"),
+                project=args.get("project") or "WijerCo",
+                format=fmt,
+                owner=args.get("owner") or "Aaron",
+            )
+        except production_store.DuplicateProduction as dup:
+            return json.dumps({
+                "created": False,
+                "note": "Not created: an open production with this title already exists. Use this one.",
+                "production": dup.existing,
+            }, ensure_ascii=False, default=str)
         return json.dumps(production_store.get_production(pid), ensure_ascii=False)
 
     if func_name == "advance_content_production":
@@ -478,7 +502,7 @@ async def _execute_local_tool(func_name: str, args: dict) -> str:
             steps.append(result)
             prod = result.get("production") or {}
             state = prod.get("state")
-            if result.get("blocked") or result.get("done") or state == stop_at:
+            if result.get("blocked") or result.get("done") or result.get("busy") or state == stop_at:
                 break
         return json.dumps({"steps": steps, "final": result}, ensure_ascii=False)
 
@@ -751,6 +775,12 @@ def _pick_tool_model(
         # through to the policy default rather than silently failing every call.
         pass
 
+    # ── 1b. The model Aaron set for drafts (model_policy), when it can run ──
+    from . import model_policy
+    draft_key = model_policy.model_for("draft")
+    if draft_key and draft_key in eligible:
+        return draft_key
+
     # ── 3 (early): nothing funded that can call tools ────────────────────────
     if not eligible:
         # Defer to the optimizer; the loop will surface an error if it returns
@@ -848,6 +878,22 @@ async def run_agentic_turn(
 
 # ── OpenAI-compatible loop (openai / deepseek / google) ──────────────────────
 
+def _tool_call_for_history(tc: Any) -> dict:
+    """A tool call as it goes back into the history.
+
+    Gemini 3 signs each function call and refuses the next request (400,
+    "missing a thought_signature") unless the signature comes back with it.
+    Through the OpenAI-compatible endpoint it arrives as the non-standard
+    tool_calls[n].extra_content field, which the SDK keeps in model_extra.
+    """
+    out = {"id": tc.id, "type": "function",
+           "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
+    extra = getattr(tc, "model_extra", None) or {}
+    if isinstance(extra, dict) and extra.get("extra_content"):
+        out["extra_content"] = extra["extra_content"]
+    return out
+
+
 async def _openai_loop(spec, system, user, history, tools, name_map, autonomous: bool = False, cost_task_type: str = "wijerco/agentic"):
     from openai import AsyncOpenAI
     from .multi_llm import GOOGLE_OPENAI_BASE
@@ -890,11 +936,7 @@ async def _openai_loop(spec, system, user, history, tools, name_map, autonomous:
             messages.append({
                 "role": "assistant",
                 "content": msg.content or "",
-                "tool_calls": [
-                    {"id": tc.id, "type": "function",
-                     "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
-                    for tc in msg.tool_calls
-                ],
+                "tool_calls": [_tool_call_for_history(tc) for tc in msg.tool_calls],
             })
             for tc in msg.tool_calls:
                 try:
@@ -949,10 +991,14 @@ async def _anthropic_loop(spec, system, user, history, tools, name_map, autonomo
     # so the model is forced to synthesise a text answer instead of dead-ending.
     for i in range(MAX_TOOL_ITERS + 1):
         final_turn = i == MAX_TOOL_ITERS
+        # The final round keeps the tool definitions but forbids calling them:
+        # the API refuses a request whose history holds tool_use blocks when
+        # no tools are defined.
         resp = await client.messages.create(
             model=spec.model_id, max_tokens=spec.max_output,
             system=system or anthropic.NOT_GIVEN, messages=messages,
-            tools=anthropic.NOT_GIVEN if final_turn else ant_tools,
+            tools=ant_tools,
+            tool_choice={"type": "none"} if final_turn else anthropic.NOT_GIVEN,
         )
         in_tok += resp.usage.input_tokens
         out_tok += resp.usage.output_tokens

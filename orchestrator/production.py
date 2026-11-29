@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -91,7 +93,10 @@ _TRANSITION_AGENTS = {
     ("outline", "draft"): [("scriptwriter", "script")],
     ("draft", "asset_plan"): [("storyboarder", "asset_plan"), ("visual-director", "asset_plan")],
     ("asset_plan", "render"): [("editor", "edit_plan")],
-    ("review", "publish"): [("qa-brand-reviewer", "review")],
+    # QA runs on the way into review, so the review exists before any publish
+    # approval is asked for (29 Nov 2026). It used to run at review -> publish,
+    # after Aaron had approved: "Run QA review" took 0.1 s and reviewed nothing.
+    ("render", "review"): [("qa-brand-reviewer", "review")],
 }
 
 
@@ -108,7 +113,7 @@ def _now() -> str:
 @contextmanager
 def _db() -> Generator[sqlite3.Connection, None, None]:
     _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
+    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("""
@@ -149,6 +154,13 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_productions_state ON productions(state)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_productions_project ON productions(project)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_production_events_prod ON production_events(production_id,at)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS production_locks (
+            production_id TEXT PRIMARY KEY,
+            holder        TEXT NOT NULL,
+            until         REAL NOT NULL
+        )
+    """)
     conn.commit()
     try:
         yield conn
@@ -284,15 +296,60 @@ def _parse_agent_output(text: Any) -> dict:
         return {"_raw": raw}
 
 
+_CLOSED_STATES = ("publish", "measure", "cancelled")
+
+
+class DuplicateProduction(ValueError):
+    """An open production already has this title (29 Nov 2026: two copies of
+    one game concept were created four minutes apart and both ran)."""
+
+    def __init__(self, existing: dict):
+        self.existing = existing
+        super().__init__(
+            f"An open production called {existing.get('title')!r} already exists "
+            f"({existing.get('production_id')}, state {existing.get('state')})."
+        )
+
+
+def _norm_title(title: str | None) -> str:
+    """Lower case, apostrophes dropped, anything else not a letter or digit
+    as a space: "Maya's Times-Table Game!" matches "mayas times table game"."""
+    text = re.sub(r"['\u2019]", "", (title or "").lower())
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def find_open_by_title(title: str) -> dict | None:
+    """The open production (not published, measured or cancelled) with this
+    title, ignoring case and punctuation."""
+    want = _norm_title(title)
+    if not want:
+        return None
+    marks = ",".join("?" for _ in _CLOSED_STATES)
+    with _db() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM productions WHERE state NOT IN ({marks}) ORDER BY created_at ASC",
+            _CLOSED_STATES,
+        ).fetchall()
+    for row in rows:
+        if _norm_title(row["title"]) == want:
+            return _row_to_production(row)
+    return None
+
+
 def create_production(
     title: str,
     project: str | None,
     format: str,
     owner: str | None = None,
     publish_targets: list[Any] | None = None,
+    allow_duplicate: bool = False,
 ) -> str:
     if format not in FORMATS:
         raise ValueError(f"format must be one of {FORMATS}")
+    if not allow_duplicate:
+        existing = find_open_by_title(title)
+        if existing:
+            raise DuplicateProduction(existing)
     pid = str(uuid.uuid4())
     now = _now()
     with _db() as conn:
@@ -432,7 +489,53 @@ async def _ping_blocked(production_id: str, gate: str) -> None:
         pass
 
 
+_LOCK_TTL_SEC = float(os.getenv("PRODUCTION_LOCK_TTL", "1800"))
+
+
+def _try_lock(production_id: str, holder: str) -> bool:
+    """Take the advance lock for a production. Shared by the daemon and the
+    API (separate processes) through media.db. A lock older than
+    PRODUCTION_LOCK_TTL seconds is treated as abandoned."""
+    now = time.time()
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT until FROM production_locks WHERE production_id=?", (production_id,)).fetchone()
+        if row and float(row["until"]) > now:
+            return False
+        conn.execute(
+            "INSERT OR REPLACE INTO production_locks (production_id, holder, until) VALUES (?,?,?)",
+            (production_id, holder, now + _LOCK_TTL_SEC),
+        )
+    return True
+
+
+def _release_lock(production_id: str, holder: str) -> None:
+    try:
+        with _db() as conn:
+            conn.execute("DELETE FROM production_locks WHERE production_id=? AND holder=?", (production_id, holder))
+    except Exception:
+        pass
+
+
 async def advance(production_id: str, actor: str = "operator") -> dict:
+    """Advance a production by one state. Only one advance runs per
+    production at a time: on 29 Nov 2026 Apex and the daemon advanced the same
+    production together, logging brief -> brief and draft -> draft and paying
+    for two scripts. A second caller now gets busy=True and nothing runs."""
+    holder = uuid.uuid4().hex
+    if not _try_lock(production_id, holder):
+        prod = get_production(production_id)
+        if not prod:
+            raise KeyError("production not found")
+        return {"busy": True, "production": prod, "agent_output": [],
+                "detail": "Another step for this production is already running."}
+    try:
+        return await _advance(production_id, actor)
+    finally:
+        _release_lock(production_id, holder)
+
+
+async def _advance(production_id: str, actor: str = "operator") -> dict:
     from . import governance
     from media import render as render_service
 
@@ -449,12 +552,21 @@ async def advance(production_id: str, actor: str = "operator") -> dict:
         return {"production": prod, "agent_output": {}, "done": True}
     next_state = STATES[idx + 1]
 
+    agent_outputs: list[dict[str, Any]] = []
+    if next_state == "publish" and not _slice_ready(prod.get("review")):
+        # Reached review before QA moved ahead of approval: review it now, so
+        # the approval has a review to look at.
+        output = await _run_agent(prod, "render", "review", "qa-brand-reviewer")
+        update_production(production_id, review=_merge_slice(prod.get("review"), output, "render", "review", "qa-brand-reviewer"))
+        prod = get_production(production_id) or prod
+        agent_outputs.append({"subagent": "qa-brand-reviewer", "field": "review", "output": output})
+
     pending = governance.pending_gates(prod, next_state)
     if pending:
         await _ping_blocked(production_id, pending[0]["gate"])
-        return {"blocked": True, "gate": pending[0]["gate"], "pending": pending, "production": prod}
+        return {"blocked": True, "gate": pending[0]["gate"], "pending": pending, "production": prod,
+                "agent_output": agent_outputs}
 
-    agent_outputs: list[dict[str, Any]] = []
     for subagent, field in _TRANSITION_AGENTS.get((state, next_state), []):
         output = await _run_agent(prod, state, next_state, subagent)
         current = prod.get(field) or {}

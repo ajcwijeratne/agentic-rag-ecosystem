@@ -2780,6 +2780,7 @@ function OperatingView(){
                 <span className="stag st-warn">{p.gate}</span>
                 <span style={{marginLeft:8,fontWeight:600,color:'var(--ink)'}}>{p.title||p.target_id}</span>
                 <div className="mini" style={{marginTop:3}}>{p.reason} · {p.state||'adapter spend'}</div>
+                {p.qa&&<div className="mini" style={{marginTop:3,whiteSpace:'normal'}}><b>QA review:</b> {p.qa}</div>}
               </span>
               <span style={{display:'flex',gap:6}}>
                 <button onClick={()=>decideGate(p,'approved')} style={{background:'var(--pine)',border:'none',color:'#fff',borderRadius:8,padding:'6px 9px',fontSize:12,fontWeight:600,cursor:'pointer'}}>Approve</button>
@@ -5242,6 +5243,43 @@ function CaptureBox(){
 }
 
 /* ---- Today, Daily brief tab: the operating brief plus the Today records ---- */
+/* Weekly report (Phase 4, 29 Nov 2026): built Sunday evening; the Monday
+   7am phone alert opens this tab. */
+function WeeklyReportCard(){
+  const [r,setR]=useState(null);
+  const [at,setAt]=useState(0);
+  useEffect(()=>{
+    fetch(`${API}/reports/weekly`).then(x=>x.ok?x.json():(x.status===404?{missing:true}:Promise.reject()))
+      .then(d=>{ setR(d); setAt(Date.now()); }).catch(()=>{ setR(false); setAt(Date.now()); });
+  },[]);
+  if(r===null) return null;
+  return (
+    <div className="card" style={{marginBottom:16}}>
+      <div className="sec-h"><span className="t">Weekly report{r && r.period ? ' · '+r.period : ''}</span><Stamp at={at}/></div>
+      {r===false ? <div className="mini">Could not load the weekly report.</div>
+        : r.missing ? <div className="mini">No weekly report yet. The first one is built on Sunday evening.</div>
+        : <>
+          <div style={{fontSize:15,fontWeight:600,color:'var(--ink)',lineHeight:1.45}}>{r.headline}</div>
+          {(r.done?.titles||[]).length>0 && <div style={{marginTop:12}}>
+            <div className="mini" style={{fontWeight:600,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:4}}>Done</div>
+            {r.done.titles.slice(-6).map((t,i)=><div key={i} className="kv"><span>{t}</span></div>)}
+          </div>}
+          {(r.blocked||[]).length>0 && <div style={{marginTop:12}}>
+            <div className="mini" style={{fontWeight:600,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:4}}>Blocked</div>
+            {r.blocked.map((b,i)=><div key={i} className="kv"><span>{b.title}<div className="mini" style={{whiteSpace:'normal'}}>{b.error}</div></span></div>)}
+          </div>}
+          {(r.waiting?.approval_items||[]).length>0 && <div style={{marginTop:12}}>
+            <div className="mini" style={{fontWeight:600,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:4}}>Waiting on you</div>
+            {r.waiting.approval_items.map((a,i)=><div key={i} className="kv"><span>{a}</span></div>)}
+          </div>}
+          <div className="mini" style={{marginTop:12}}>
+            Spend US${Number(r.spend?.week_usd||0).toFixed(2)} this week; US${Number(r.spend?.month_usd||0).toFixed(2)} of US${Number(r.spend?.budget_usd||0).toFixed(2)} this month.
+          </div>
+        </>}
+    </div>
+  );
+}
+
 function BriefView(){
   const [brief,setBrief]=useState(null);
   const [at,setAt]=useState(0);
@@ -5251,6 +5289,7 @@ function BriefView(){
   useEffect(()=>{ load(); },[load]);
   return (
     <div style={{flex:1,overflow:'auto',padding:'20px 24px'}}>
+      <WeeklyReportCard/>
       <div className="card">
         <div className="sec-h"><span className="t">Daily brief</span><Stamp at={at}/></div>
         <div style={{fontSize:15,fontWeight:600,color:'var(--ink)',lineHeight:1.45}}>{brief===null?'Loading…':brief===false?'Could not load the brief.':(brief.summary||'No brief yet.')}</div>
@@ -5326,7 +5365,7 @@ function ConnectionsView(){
         </div>
         <div className="card">
           <div className="sec-h"><span className="t">Phone alerts</span><Stamp at={at}/></div>
-          <div className="mini" style={{marginBottom:8}}>For approvals waiting, anything that fails, and commitments due today. Telegram alerts carry on as well.</div>
+          <div className="mini" style={{marginBottom:8}}>For approvals waiting, anything that fails, commitments due today, and the weekly report on Monday morning. Telegram alerts carry on as well.</div>
           {!supported ? <div className="mini">This browser cannot receive alerts.</div> : ps===null ? <div className="mini">Checking…</div> : <>
             <div className="conn-kv"><span className="k">This device</span><span style={{color:mine?'var(--accent)':'var(--muted)'}}>{mine?'on':'off'}</span></div>
             {ps && <div className="conn-kv"><span className="k">Devices with alerts</span><span>{ps.devices}</span></div>}
@@ -5759,6 +5798,7 @@ function PhoneApprovals({ setView, onCount }){
             <div className="pa-tag">{gateLabel(g.gate)}{g.state?` · ${g.state}`:''}</div>
             <div className="pa-title">{g.title||g.target_id}</div>
             {g.reason && <div className="pa-why">{g.reason}</div>}
+            {g.qa && <div className="pa-why"><b>QA review:</b> {g.qa}</div>}
             {advanced && <div className="pa-adv">{g.gate} · {g.target_id||g.production_id}{g.kind?' · '+g.kind:''}{g.state?' · '+g.state:''}</div>}
             <div className="pa-acts">
               {g.gate==='client_sensitive' && <button className="dp-btn" onClick={()=>setView('library')}>Read first</button>}

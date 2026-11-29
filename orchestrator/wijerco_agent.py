@@ -22,6 +22,7 @@ or the expected files are not found.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,8 @@ from typing import Any
 from .cost_tracker import tracker as cost_tracker
 from .multi_llm import call_model
 from .fallback_chain import call_with_fallback
+
+logger = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Paths
@@ -419,12 +422,15 @@ async def call_wijerco_agent(
     force_model_key:      str | None = None,
     max_tier:             int = 3,
     subagent:             str | None = None,
+    job:                  str | None = None,
 ) -> dict[str, Any]:
     """
     Call a WijerCo department agent using the proper context layer.
 
     System prompt = ABOUT ME + department file + (subagent role) + KB + RAG.
-    Model is chosen by the token optimizer unless force_model_key is set.
+    Model: force_model_key if given; otherwise the model set for the job
+    (model_policy: draft or client); otherwise the token optimizer. If the
+    job's model fails, the call is retried once on the normal routing.
     """
     system_prompt = _build_system_prompt(department, rag_context, subagent=subagent)
     task_type     = _DEPT_TASK_TYPE.get(department, "advisory")
@@ -438,14 +444,30 @@ async def call_wijerco_agent(
     except Exception:
         pass
 
+    from . import model_policy
+
+    model_job = model_policy.job_for(department, subagent, job)
+    policy_key = None if force_model_key else model_policy.model_for(model_job)
     response = await call_with_fallback(
         user_message    = query,
         system_prompt   = system_prompt,
         history         = conversation_history or [],
-        force_model_key = force_model_key,
+        force_model_key = force_model_key or policy_key,
         force_task_type = task_type,
         max_tier        = max_tier,
     )
+    policy_fallback = None
+    if policy_key and response.error:
+        policy_fallback = f"{policy_key} failed: {str(response.error)[:200]}"
+        logger.warning("[wijerco] %s; retrying on normal routing", policy_fallback)
+        response = await call_with_fallback(
+            user_message    = query,
+            system_prompt   = system_prompt,
+            history         = conversation_history or [],
+            force_model_key = None,
+            force_task_type = task_type,
+            max_tier        = max_tier,
+        )
 
     cost_tracker.record(
         model_key     = response.model_key,
@@ -483,6 +505,8 @@ async def call_wijerco_agent(
         "input_tokens":  response.input_tokens,
         "output_tokens": response.output_tokens,
         "error":         response.error,
+        "model_job":     model_job,
+        "policy_fallback": policy_fallback,
         # Backwards compat
         "model":         response.model_label,
         "tokens_used":   response.input_tokens + response.output_tokens,

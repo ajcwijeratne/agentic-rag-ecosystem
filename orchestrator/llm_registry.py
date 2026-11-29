@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -55,6 +56,12 @@ class ModelSpec:
     capabilities:       set[str] = field(default_factory=set)
     requires_env:       str | None = None          # env var key that must be set
     supports_tools:     bool = True                # reliable function/tool calling
+    # A dated price change, (ISO date, input, output): from that day on the
+    # new rates apply. Used for introductory prices with a published end.
+    price_after:        tuple[str, float, float] | None = None
+    # Prompt-length pricing, (threshold tokens, input, output): a request whose
+    # prompt is over the threshold pays these rates for the whole request.
+    long_prompt:        tuple[int, float, float] | None = None
 
     def is_available(self) -> bool:
         if self.requires_env is None:
@@ -71,10 +78,22 @@ class ModelSpec:
             return False
         return True
 
+    def rates(self, input_tokens: int = 0, on: "date | None" = None) -> tuple[float, float]:
+        """USD per 1M (input, output) tokens for a request of this size today."""
+        cin, cout = self.cost_input_per_m, self.cost_output_per_m
+        if self.price_after:
+            day = (on or date.today()).isoformat()
+            if day >= self.price_after[0]:
+                cin, cout = self.price_after[1], self.price_after[2]
+        if self.long_prompt and input_tokens > self.long_prompt[0]:
+            cin, cout = self.long_prompt[1], self.long_prompt[2]
+        return cin, cout
+
     def estimated_cost_usd(self, input_tokens: int, output_tokens: int) -> float:
+        cin, cout = self.rates(input_tokens)
         return (
-            input_tokens  / 1_000_000 * self.cost_input_per_m +
-            output_tokens / 1_000_000 * self.cost_output_per_m
+            input_tokens  / 1_000_000 * cin +
+            output_tokens / 1_000_000 * cout
         )
 
     def can_handle(self, input_tokens: int) -> bool:
@@ -86,8 +105,16 @@ class ModelSpec:
 # MODEL CATALOG
 # ─────────────────────────────────────────────────────────────────────────────
 #
-# Pricing source: each provider's public pricing page (as of mid-2025).
+# Pricing source: each provider's public pricing page, checked 29 Nov 2026.
 # Prices are USD per 1M tokens. Update when providers change rates.
+#   Anthropic  platform.claude.com/docs/en/about-claude/pricing
+#   Google     ai.google.dev/gemini-api/docs/pricing
+#   DeepSeek   api-docs.deepseek.com/quick_start/pricing (peak rates used;
+#              off-peak is half: outside 01-04 and 06-10 UTC on weekdays)
+#   OpenAI     GPT-4o and GPT-4o mini shut down on 14 Jan 2027 (OpenAI
+#              deprecations page); gpt-4-turbo and o1 were removed here.
+# Claude 4.7 and later count about 30% more tokens for the same text; the
+# usage the API returns is what is billed, so recorded costs stay right.
 #
 # The local model is configured, not hardcoded. The registry key stays
 # "ollama/llama3" because memory, the fallback chain and the cost ledger all
@@ -141,12 +168,12 @@ MODELS: dict[str, ModelSpec] = {
 
     # ── Tier 1 — Budget Cloud ─────────────────────────────────────────────
     "deepseek/deepseek-chat": ModelSpec(
-        model_id          = "deepseek-v4-flash",
+        model_id          = "deepseek-flash",
         provider          = "deepseek",
         tier              = 1,
-        label             = "DeepSeek V4 Flash",
-        cost_input_per_m  = 0.14,
-        cost_output_per_m = 0.28,
+        label             = "DeepSeek V4.1 Flash",
+        cost_input_per_m  = 0.30,
+        cost_output_per_m = 1.20,
         context_window    = 1_000_000,
         max_output        = 8_192,
         capabilities      = {"classification", "retrieval", "summary", "advisory", "code", "creative", "fast"},
@@ -193,22 +220,62 @@ MODELS: dict[str, ModelSpec] = {
         provider          = "anthropic",
         tier              = 1,
         label             = "Claude Haiku 4.5",
-        cost_input_per_m  = 0.25,
-        cost_output_per_m = 1.25,
+        cost_input_per_m  = 1.00,
+        cost_output_per_m = 5.00,
         context_window    = 200_000,
         max_output        = 8_192,
         capabilities      = {"classification", "retrieval", "summary", "advisory", "creative", "fast", "long_context"},
         requires_env      = "ANTHROPIC_API_KEY",
     ),
 
+    "anthropic/claude-haiku-5-5": ModelSpec(
+        model_id          = "claude-haiku-5-5",
+        provider          = "anthropic",
+        tier              = 1,
+        label             = "Claude Haiku 5.5",
+        cost_input_per_m  = 0.10,
+        cost_output_per_m = 0.50,
+        long_prompt       = (100_000, 0.50, 2.50),
+        context_window    = 1_000_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "creative", "code", "fast", "long_context"},
+        requires_env      = "ANTHROPIC_API_KEY",
+    ),
+
     # ── Tier 2 — Mid ─────────────────────────────────────────────────────
+    # Introductory price to 31 Dec 2026, then the standard rate.
+    "google/gemini-3.7-flash": ModelSpec(
+        model_id          = "gemini-3.7-flash",
+        provider          = "google",
+        tier              = 2,
+        label             = "Gemini 3.7 Flash",
+        cost_input_per_m  = 0.75,
+        cost_output_per_m = 3.75,
+        price_after       = ("2027-01-01", 1.50, 7.50),
+        context_window    = 1_000_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context", "fast"},
+        requires_env      = "GOOGLE_API_KEY",
+    ),
+    "anthropic/claude-sonnet-5-5": ModelSpec(
+        model_id          = "claude-sonnet-5-5",
+        provider          = "anthropic",
+        tier              = 2,
+        label             = "Claude Sonnet 5.5",
+        cost_input_per_m  = 2.00,
+        cost_output_per_m = 10.00,
+        context_window    = 1_000_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
+        requires_env      = "ANTHROPIC_API_KEY",
+    ),
     "deepseek/deepseek-reasoner": ModelSpec(
         model_id          = "deepseek-v4-pro",
         provider          = "deepseek",
         tier              = 2,
         label             = "DeepSeek V4 Pro",
-        cost_input_per_m  = 0.435,
-        cost_output_per_m = 0.87,
+        cost_input_per_m  = 1.32,
+        cost_output_per_m = 3.96,
         context_window    = 1_000_000,
         max_output        = 32_768,
         capabilities      = {"reasoning", "code", "advisory", "summary", "classification"},
@@ -253,54 +320,41 @@ MODELS: dict[str, ModelSpec] = {
     ),
 
     # ── Tier 3 — Premium ─────────────────────────────────────────────────
+    "anthropic/claude-opus-5-5": ModelSpec(
+        model_id          = "claude-opus-5-5",
+        provider          = "anthropic",
+        tier              = 3,
+        label             = "Claude Opus 5.5",
+        cost_input_per_m  = 4.00,
+        cost_output_per_m = 20.00,
+        context_window    = 1_000_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
+        requires_env      = "ANTHROPIC_API_KEY",
+    ),
     "anthropic/claude-opus-4-8": ModelSpec(
         model_id          = "claude-opus-4-8",
         provider          = "anthropic",
         tier              = 3,
         label             = "Claude Opus 4.8",
-        cost_input_per_m  = 15.00,
-        cost_output_per_m = 75.00,
+        cost_input_per_m  = 5.00,
+        cost_output_per_m = 25.00,
         context_window    = 200_000,
         max_output        = 8_192,
         capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
         requires_env      = "ANTHROPIC_API_KEY",
     ),
     "anthropic/claude-fable-5": ModelSpec(
-        model_id          = "claude-fable-5",
+        model_id          = "claude-fable-5-2",
         provider          = "anthropic",
         tier              = 3,
-        label             = "Claude Fable 5",
-        cost_input_per_m  = 15.00,
-        cost_output_per_m = 75.00,
-        context_window    = 200_000,
-        max_output        = 8_192,
+        label             = "Claude Fable 5.2",
+        cost_input_per_m  = 8.00,
+        cost_output_per_m = 40.00,
+        context_window    = 1_000_000,
+        max_output        = 16_384,
         capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
         requires_env      = "ANTHROPIC_API_KEY",
-    ),
-    "openai/gpt-4-turbo": ModelSpec(
-        model_id          = "gpt-4-turbo",
-        provider          = "openai",
-        tier              = 3,
-        label             = "GPT-4 Turbo",
-        cost_input_per_m  = 10.00,
-        cost_output_per_m = 30.00,
-        context_window    = 128_000,
-        max_output        = 4_096,
-        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
-        requires_env      = "OPENAI_API_KEY",
-    ),
-    "openai/o1": ModelSpec(
-        model_id          = "o1",
-        provider          = "openai",
-        tier              = 3,
-        label             = "OpenAI o1",
-        cost_input_per_m  = 15.00,
-        cost_output_per_m = 60.00,
-        context_window    = 200_000,
-        max_output        = 100_000,
-        capabilities      = {"reasoning", "code", "advisory"},
-        requires_env      = "OPENAI_API_KEY",
-        supports_tools    = False,   # o1 tool/function calling is unreliable for this loop
     ),
 }
 

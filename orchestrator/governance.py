@@ -97,6 +97,16 @@ def approve(gate: str, target_id: str, actor: str = "operator", note: str = "", 
         raise ValueError(f"unknown gate: {gate}")
     if status not in ("approved", "rejected"):
         raise ValueError("status must be approved or rejected")
+    # The same decision twice within two minutes is one decision (29 Nov 2026:
+    # one image approval was recorded twice, four seconds apart).
+    last = _approval(gate, str(target_id))
+    if last and last.get("status") == status:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(last.get("at")))).total_seconds()
+        except Exception:
+            age = None
+        if age is not None and 0 <= age < 120:
+            return {**last, "duplicate": True}
     row = {
         "id": str(uuid.uuid4()),
         "gate": gate,
@@ -288,12 +298,41 @@ def _preview_asset(production: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+_QA_FIELDS = ("verdict", "decision", "status", "overall", "summary", "recommendation", "notes")
+
+
+def qa_summary(production: dict[str, Any]) -> str | None:
+    """A line or two from the QA review, for the approval card. None when the
+    production has no review yet."""
+    review = production.get("review") or {}
+    if not isinstance(review, dict) or not review:
+        return None
+    qa = review.get("qa_brand_reviewer", review)
+    if isinstance(qa, str):
+        text = qa
+    elif isinstance(qa, dict):
+        if qa.get("_raw"):
+            text = str(qa["_raw"])
+        else:
+            parts = [f"{k}: {qa[k]}" for k in _QA_FIELDS if isinstance(qa.get(k), (str, int, float)) and str(qa.get(k)).strip()]
+            issues = qa.get("issues") or qa.get("risks") or qa.get("flags")
+            if isinstance(issues, list) and issues:
+                parts.append(f"{len(issues)} issue(s): " + "; ".join(
+                    str(i.get("issue") or i.get("summary") or i) if isinstance(i, dict) else str(i) for i in issues[:3]))
+            text = ". ".join(parts) or json.dumps(qa, ensure_ascii=False)
+    else:
+        return None
+    text = " ".join(text.split())
+    return text[:280] + ("..." if len(text) > 280 else "") if text else None
+
+
 def pending() -> dict[str, list]:
     from orchestrator import production
 
     items = []
     for prod in production.list_productions(limit=500):
         preview = _preview_asset(prod)
+        qa = qa_summary(prod)
         for gate in pending_gates(prod):
             item = {
                 "production_id": prod["production_id"],
@@ -301,6 +340,8 @@ def pending() -> dict[str, list]:
                 "state": prod["state"],
                 **gate,
             }
+            if qa:
+                item["qa"] = qa
             if preview:
                 item["preview"] = {
                     "asset_id": preview["asset_id"],

@@ -50,8 +50,11 @@ def test_golden_answer(item):
     chunks = loop.run_until_complete(search(item.question, top_k=_tk, collection="wijerco_knowledge"))
     assembled = assemble(chunks, query=item.question)
     user = f"Context:\n{assembled['rendered']}\n\nQuery: {item.question}"
+    # EVAL_FORCE_MODEL runs the set on one model (Phase 4: compare the cheap
+    # default with the draft and client models). Unset, the normal routing.
     resp = loop.run_until_complete(call_with_fallback(
-        user_message=user, system_prompt=CITATION_SYSTEM_PROMPT, max_tier=1))
+        user_message=user, system_prompt=CITATION_SYSTEM_PROMPT, max_tier=1,
+        force_model_key=os.getenv("EVAL_FORCE_MODEL") or None))
 
     answer = resp.content or ""
     assert _facts_present(answer, item), f"[{item.id}] missing expected facts. Answer: {answer[:300]}"

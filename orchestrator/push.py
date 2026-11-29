@@ -5,6 +5,8 @@ Decided 26 Nov 2026: push for three kinds only. Telegram alerts carry on.
   approval  something is waiting for his yes or no
   failure   a sync, reindex or agent task failed
   due       commitments due today (one morning notice)
+Added 29 Nov 2026 (Phase 4, his choice):
+  report    the weekly report, Monday 7am, opening Today, Daily brief
 
 How it works:
   * The phone's Chrome subscribes through the service worker (/app/sw.js)
@@ -37,7 +39,7 @@ VAPID_PATH = Path(os.getenv("PUSH_VAPID_PATH", str(_ROOT / "data" / "push_vapid.
 # VAPID needs a contact for the push service operator. No personal address is
 # kept in code; set PUSH_CONTACT in .env to use another.
 CONTACT = os.getenv("PUSH_CONTACT", "mailto:alerts@wijerco.invalid")
-KINDS = ("approval", "failure", "due")
+KINDS = ("approval", "failure", "due", "report")   # report: the Monday weekly report (Phase 4)
 
 
 def library_installed() -> bool:

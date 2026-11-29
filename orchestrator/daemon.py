@@ -31,7 +31,7 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +73,11 @@ GOOGLE_SYNC_MINUTES = float(os.getenv("GOOGLE_SYNC_MINUTES", "15"))
 # Morning phone notice of commitments due today (Phase 3, 26 Nov 2026), at
 # this local hour, once a day, only when something is due. -1 turns it off.
 PUSH_DUE_HOUR = int(os.getenv("PUSH_DUE_HOUR", "7"))
+# Weekly report (Phase 4, 29 Nov 2026): built and sent to Telegram on Sunday
+# from WEEKLY_REPORT_HOUR (local), pushed to the phone on Monday from
+# WEEKLY_PUSH_HOUR. A negative hour turns that part off.
+WEEKLY_REPORT_HOUR = int(os.getenv("WEEKLY_REPORT_HOUR", "18"))
+WEEKLY_PUSH_HOUR = int(os.getenv("WEEKLY_PUSH_HOUR", "7"))
 
 # Task types the daemon may execute without a human. `approval` and `manual`
 # always stop at notification. This is the "auto-run internal, gate external"
@@ -279,6 +284,10 @@ async def _dispatch_production(task: dict) -> dict[str, Any]:
     if not target:
         return {"ok": False, "error": "production task has no target_id"}
     result = await production.advance(target, actor="daemon")
+    if result.get("busy"):
+        # Apex or a person is advancing it right now; try again next cycle
+        # without counting this as a failed attempt.
+        return {"ok": False, "deferred": True, "error": "another step for this production is running"}
     blocked = bool(result.get("blocked"))
     detail = {k: result.get(k) for k in ("blocked", "gate", "done") if k in result}
     return {"ok": not blocked, "blocked_on_gate": blocked, "result": detail}
@@ -426,6 +435,12 @@ async def run_cycle(state: dict[str, Any]) -> dict[str, Any]:
         _log_decision("task_done", {"task_id": task_id, "type": kind, "title": task["title"], "elapsed_sec": elapsed})
         return {"picked": task_id, "action": "done", "type": kind, "elapsed_sec": elapsed}
 
+    if result.get("deferred"):
+        operating.update_task(task_id, status="todo", meta=_set_daemon_meta(task, attempts=attempts - 1))
+        _log_decision("task_deferred", {"task_id": task_id, "title": task["title"],
+                                        "reason": str(result.get("error") or "")[:200]})
+        return {"picked": task_id, "action": "deferred"}
+
     if result.get("blocked_on_gate") or result.get("needs_decision"):
         reason = str(result.get("error") or "").strip()
         note = (task.get("note") or "").strip()
@@ -568,6 +583,50 @@ async def _maybe_due_push(state: dict[str, Any]) -> None:
     _log_decision("due_push", {"due": len(due)})
 
 
+async def _maybe_weekly_report(state: dict[str, Any]) -> None:
+    """Sunday evening: build the week's report, save it to the vault and send
+    it to Telegram. Monday morning: push its headline to the phone. If the
+    brain was off on Sunday evening, Monday builds and sends it first."""
+    from . import weekly_report
+
+    now = datetime.now()
+    if WEEKLY_REPORT_HOUR >= 0 and now.weekday() == 6 and now.hour >= WEEKLY_REPORT_HOUR:
+        week = weekly_report.week_id(now)
+        if state.get("weekly_report_week") != week:
+            await _send_weekly_report(state, weekly_report, now, week)
+    if WEEKLY_PUSH_HOUR >= 0 and now.weekday() == 0 and now.hour >= WEEKLY_PUSH_HOUR:
+        last_sunday = (now - timedelta(days=1)).replace(hour=23, minute=59)
+        week = weekly_report.week_id(last_sunday)
+        if state.get("weekly_push_week") == week:
+            return
+        if state.get("weekly_report_week") != week:
+            await _send_weekly_report(state, weekly_report, last_sunday, week)
+        report = weekly_report.load(week)
+        state["weekly_push_week"] = week
+        save_state(state)
+        if report:
+            try:
+                from . import push
+                await asyncio.to_thread(push.send, "report", "Weekly report",
+                                        weekly_report.headline(report), url=push.app_url("brief"))
+            except Exception:
+                logger.warning("weekly report push failed")
+            _log_decision("weekly_report_push", {"week": week})
+
+
+async def _send_weekly_report(state: dict[str, Any], weekly_report: Any, at: datetime, week: str) -> None:
+    state["weekly_report_week"] = week
+    save_state(state)
+    try:
+        report = weekly_report.build(at)
+        where = weekly_report.save(report)
+        await _notify("Weekly report", weekly_report.render_text(report))
+        _log_decision("weekly_report", {"week": week, "done": report["done"]["count"],
+                                        "blocked": len(report["blocked"]), "note": where.get("note")})
+    except Exception as exc:
+        _log_decision("weekly_report_error", {"week": week, "error": str(exc)[:300]})
+
+
 async def _maybe_measure(state: dict[str, Any]) -> None:
     """Run the measure sweep once a day at MEASURE_HOUR. Pulls or requests
     outcomes for published work and closes productions past their window."""
@@ -677,6 +736,7 @@ async def main() -> None:
         await _maybe_reindex(state)
         await _maybe_google_sync(state)
         await _maybe_due_push(state)
+        await _maybe_weekly_report(state)
         await _maybe_consolidate(state)
         await _maybe_measure(state)
         await _maybe_learn(state)

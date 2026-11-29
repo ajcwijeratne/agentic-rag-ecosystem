@@ -112,7 +112,9 @@ def _make_production_with_clone_asset(clone: bool):
     from media import registry
     from orchestrator import production as prod_store
 
-    pid = prod_store.create_production("Clone gate test", "test", "talking_head_clip")
+    import uuid
+    # Unique per call: an open production with the same title is refused (29 Nov 2026).
+    pid = prod_store.create_production(f"Clone gate test {uuid.uuid4().hex[:8]}", "test", "talking_head_clip")
     meta = {"clone": True, "provider": "heygen"} if clone else {}
     asset_id = registry.add_asset("video", "/tmp/x.mp4", "derived",
                                   status="ready", meta=meta)

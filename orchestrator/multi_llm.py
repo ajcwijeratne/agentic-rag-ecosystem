@@ -159,7 +159,9 @@ async def _call_anthropic(model_id: str, system: str, user: str, history: list[d
         system     = system or anthropic.NOT_GIVEN,
         messages   = messages,
     )
-    content    = resp.content[0].text
+    # Claude 5.x models think before answering, so the first block can be a
+    # thinking block with no text; join the text blocks instead.
+    content    = "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text")
     input_tok  = resp.usage.input_tokens
     output_tok = resp.usage.output_tokens
     return content, input_tok, output_tok
