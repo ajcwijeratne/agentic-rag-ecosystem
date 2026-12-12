@@ -313,19 +313,76 @@ def add_project_memory(project: str, content: str, *, source: str = "operator", 
     return memory_id
 
 
-def list_project_memory(project: str | None = None, limit: int = 100) -> list[dict]:
+# Project memory holds two kinds of row. Most are knowledge: facts Aaron or
+# the system recorded on purpose. Rows whose meta.kind is CANDIDATE_KIND are
+# evidence: claims an agent made, kept only until
+# memory.consolidation.verify_candidates() checks them against the knowledge
+# base (Aaron's rule, 4 Sep 2026; constitution rule memory.evidence-not-knowledge).
+#
+# Until 13 Dec 2026 every reader got both kinds, so unverified claims reached
+# Telegram answers, the Cowork recall tool, agent task context and the daily
+# brief. Now every reader gets knowledge only, and evidence has to be asked
+# for by name (include_evidence=True, or kind=CANDIDATE_KIND).
+# memory.memory_agent.CANDIDATE_KIND must stay equal to this; a test checks.
+CANDIDATE_KIND = "agent_candidate"
+
+_KIND_SQL = "CASE WHEN json_valid(meta) THEN json_extract(meta, '$.kind') END"
+
+
+def list_project_memory(
+    project: str | None = None,
+    limit: int = 100,
+    *,
+    include_evidence: bool = False,
+    kind: str | None = None,
+) -> list[dict]:
+    """Newest first. Knowledge only unless include_evidence or kind says otherwise.
+
+    The filter runs in SQL, before LIMIT, so a backlog of candidates can never
+    crowd real facts out of a reader's window.
+    """
+    clauses: list[str] = []
     params: list[Any] = []
-    where = ""
     if project:
-        where = "WHERE project=?"
+        clauses.append("project=?")
         params.append(project)
-    params.append(limit)
+    if kind:
+        clauses.append(f"{_KIND_SQL} = ?")
+        params.append(kind)
+    elif not include_evidence:
+        clauses.append(f"COALESCE({_KIND_SQL}, '') <> ?")
+        params.append(CANDIDATE_KIND)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    try:
+        with _db() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM project_memories {where} ORDER BY created_at DESC LIMIT ?",
+                [*params, limit],
+            ).fetchall()
+        return [_row(r) for r in rows]
+    except sqlite3.OperationalError as exc:
+        # An SQLite built without the JSON functions. Filter in Python
+        # instead, over the whole project, so the window is still knowledge only.
+        if "json" not in str(exc).lower():
+            raise
+    where = "WHERE project=?" if project else ""
     with _db() as conn:
         rows = conn.execute(
-            f"SELECT * FROM project_memories {where} ORDER BY created_at DESC LIMIT ?",
-            params,
+            f"SELECT * FROM project_memories {where} ORDER BY created_at DESC",
+            [project] if project else [],
         ).fetchall()
-    return [_row(r) for r in rows]
+    out = []
+    for r in rows:
+        row = _row(r)
+        row_kind = (row.get("meta") or {}).get("kind")
+        if kind and row_kind != kind:
+            continue
+        if not kind and not include_evidence and row_kind == CANDIDATE_KIND:
+            continue
+        out.append(row)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def activate_plan(plan_id: str, actor: str = "operator") -> dict[str, Any]:

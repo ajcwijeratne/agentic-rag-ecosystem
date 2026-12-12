@@ -126,6 +126,8 @@ def _result_to_text(result: dict) -> str:
                 "The daemon starts on the first unblocked task.")
     if kind == "approval":
         return f"{result.get('status')}: {result.get('gate')} for {result.get('target_id')}"
+    if kind == "remember":
+        return result.get("message") or "Remembered."
     return str(result)[:1000]
 
 

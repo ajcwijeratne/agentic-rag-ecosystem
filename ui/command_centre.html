@@ -7024,6 +7024,8 @@ ReactDOM.createRoot(document.getElementById('root')).render(<ApxErrorBoundary><A
         "Queued as task " + data.task_id;
       else if (data.kind === "plan") $("ccInboxResult").textContent =
         `Plan ${data.plan_id} created (${data.task_count} tasks)`;
+      else if (data.kind === "remember") $("ccInboxResult").textContent =
+        data.message || "Remembered.";
       else $("ccInboxResult").textContent = JSON.stringify(data);
     } catch (e) {
       $("ccInboxResult").textContent = "Failed: " + e;

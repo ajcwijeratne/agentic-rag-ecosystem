@@ -8,6 +8,9 @@ decides what the message is and acts:
                         governance with the sender recorded as actor.
   * plan request      — "plan: <goal>" generates a full operating plan the
                         daemon will start working.
+  * remember          — "remember that <fact>" from Aaron's own channels
+                        becomes knowledge at once; from any other channel it
+                        is recorded as evidence to be verified.
   * question          — answered directly with unified memory recall as
                         context.
   * work request      — becomes an operating task (type `agent`) the daemon
@@ -62,6 +65,21 @@ _OUTCOME_RE = re.compile(r"^\s*outcome\s+[\w-]+\s+.*\d", re.IGNORECASE)
 # "start plan <plan_id>" — activate a paused weekly-initiative proposal.
 _START_PLAN_RE = re.compile(r"^\s*start\s+plan\s+(?P<plan>[\w-]+)\s*$", re.IGNORECASE)
 
+# "remember that <fact>", "remember: <fact>", "Apex, remember that <fact>".
+# "remember to ..." is a reminder, not a fact, so it is left to the task path.
+_REMEMBER_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay)\s+)?(?:apex[,:]?\s+)?remember(?:\s+that\b|\s*:)\s*(?P<fact>\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Channels where the sender is Aaron himself: the Telegram bot answers only
+# his chat ID, the email poller only his allow-listed senders, and the cockpit
+# is his Command Centre. On these, "remember that ..." is his word and becomes
+# knowledge at once (Aaron's decision, 13 Dec 2026; constitution rule
+# memory.aaron-word). Anywhere else (cowork, api) the sender may be another
+# agent, so the same words are recorded as evidence and must be verified.
+AARON_CHANNELS = frozenset({"telegram", "cockpit", "email"})
+
 _QUESTION_STARTS = (
     "what", "who", "when", "where", "why", "how", "is ", "are ", "does ",
     "do ", "can ", "did ", "should ", "which", "tell me", "summarise", "summarize",
@@ -78,7 +96,7 @@ class InboxMessage(BaseModel):
 
 
 def classify_inbox(text: str, mode: str = "auto") -> str:
-    """Return one of: approval, plan, ask, task."""
+    """Return one of: approval, approval_help, outcome, start_plan, remember, plan, ask, task."""
     if mode in ("ask", "task", "plan"):
         return mode
     stripped = text.strip()
@@ -94,6 +112,8 @@ def classify_inbox(text: str, mode: str = "auto") -> str:
         return "outcome"
     if _START_PLAN_RE.match(stripped):
         return "start_plan"
+    if _REMEMBER_RE.match(stripped):
+        return "remember"
     if stripped.lower().startswith("plan:"):
         return "plan"
     lower = stripped.lower()
@@ -216,9 +236,48 @@ def _handle_start_plan(msg: InboxMessage) -> dict[str, Any]:
     return {"kind": "start_plan", **result}
 
 
+async def _handle_remember(msg: InboxMessage) -> dict[str, Any]:
+    m = _REMEMBER_RE.match(msg.text.strip())
+    if not m:
+        raise HTTPException(status_code=400, detail="remember command not understood")
+    fact = m.group("fact").strip()
+    project = msg.project or "general"
+
+    if msg.channel in AARON_CHANNELS:
+        memory_id = operating.add_project_memory(
+            project, fact, source="aaron",
+            meta={"kind": "stated", "channel": msg.channel, "sender": msg.sender},
+        )
+        # Department agents recall from the semantic store, so his word goes
+        # there too. Best effort: project memory already holds it if Qdrant
+        # is down, and unified recall reads project memory.
+        semantic = False
+        try:
+            from memory.memory_store import store
+            await store.add(project, fact, source="aaron")
+            semantic = True
+        except Exception:
+            pass
+        return {"kind": "remember", "ok": True, "tier": "knowledge",
+                "memory_id": memory_id, "semantic": semantic,
+                "message": f"Remembered: {fact}"}
+
+    memory_id = operating.add_project_memory(
+        project, fact, source=f"inbox:{msg.channel}",
+        meta={"kind": operating.CANDIDATE_KIND, "entity": project, "fact": fact,
+              "verified": False, "origin": "inbox", "channel": msg.channel,
+              "sender": msg.sender},
+    )
+    return {"kind": "remember", "ok": True, "tier": "evidence", "memory_id": memory_id,
+            "message": ("Recorded as evidence, not memory. It is kept only if the "
+                        "knowledge base supports it, or if Aaron says it himself.")}
+
+
 @router.post("/inbox")
 async def inbox(msg: InboxMessage) -> dict[str, Any]:
     kind = classify_inbox(msg.text, msg.mode)
+    if kind == "remember":
+        return await _handle_remember(msg)
     if kind == "approval":
         return _handle_approval(msg)
     if kind == "approval_help":

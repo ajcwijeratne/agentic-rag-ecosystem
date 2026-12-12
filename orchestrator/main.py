@@ -1315,8 +1315,12 @@ async def operating_sync_productions():
 
 
 @app.get("/operating/project-memory")
-async def operating_project_memory(project: str | None = None, limit: int = 100):
-    return {"items": operating_store.list_project_memory(project=project, limit=limit)}
+async def operating_project_memory(project: str | None = None, limit: int = 100,
+                                   include_evidence: bool = False):
+    """Knowledge only by default. include_evidence=true adds unverified agent
+    claims, each marked meta.kind=agent_candidate, for review screens."""
+    return {"items": operating_store.list_project_memory(
+        project=project, limit=limit, include_evidence=include_evidence)}
 
 
 @app.post("/operating/project-memory", dependencies=[Depends(require_admin)])

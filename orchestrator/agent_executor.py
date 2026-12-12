@@ -325,7 +325,11 @@ _LOCAL_TOOLS = [
     },
     {
         "name": "remember_project_fact",
-        "description": "Store a durable project memory for future planning and daily briefs.",
+        "description": (
+            "Record a project fact as evidence. It is checked against the knowledge "
+            "base overnight and becomes memory only if a source supports it. Do not "
+            "tell the user it has been remembered as fact."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -644,12 +648,36 @@ async def _execute_local_tool(func_name: str, args: dict) -> str:
                            "title": action["title"]}, ensure_ascii=False)
 
     if func_name == "remember_project_fact":
+        # An agent's claim is evidence, not knowledge (constitution rule
+        # memory.evidence-not-knowledge). Until 13 Dec 2026 this tool wrote
+        # straight into recallable project memory, so any agent could create
+        # a "fact" that recall then served back as true. It now lands in the
+        # candidate tier, where consolidation.verify_candidates() promotes it
+        # only if the knowledge base supports it. Aaron's own word takes the
+        # inbox "remember that ..." path instead (inbox._handle_remember).
+        project = str(args.get("project") or "WijerCo")
+        content = str(args.get("content") or "").strip()
+        if not content:
+            return json.dumps({"error": "content is required"})
         memory_id = operating_store.add_project_memory(
-            str(args.get("project") or "WijerCo"),
-            str(args.get("content") or ""),
-            source=args.get("source") or "agent",
+            project,
+            content,
+            source="agent-tool",
+            meta={
+                "kind": operating_store.CANDIDATE_KIND,
+                "entity": project,
+                "fact": content,
+                "verified": False,
+                "origin": "remember_project_fact",
+                "claimed_source": str(args.get("source") or "agent"),
+            },
         )
-        return json.dumps({"memory_id": memory_id}, ensure_ascii=False)
+        return json.dumps({
+            "memory_id": memory_id,
+            "status": "recorded as evidence",
+            "note": ("Not yet memory. It is checked against the knowledge base overnight "
+                     "and kept only if a source supports it."),
+        }, ensure_ascii=False)
 
     if func_name == "sync_operating_plan_to_obsidian":
         from . import obsidian_projects as obsidian_projects_store

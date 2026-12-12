@@ -268,8 +268,10 @@ async def verify_candidates(limit: int = 300) -> dict[str, Any]:
     state = _load_state()
     seen: set[str] = set(state.get("verified_hashes", []))
 
-    candidates = [m for m in operating.list_project_memory(limit=limit)
-                  if (m.get("meta") or {}).get("kind") == CANDIDATE_KIND]
+    # Asked for by kind: project memory hides evidence from every other
+    # reader, and filtering by kind in SQL means a long run of ordinary
+    # memories can no longer push older candidates out of the window.
+    candidates = operating.list_project_memory(limit=limit, kind=CANDIDATE_KIND)
 
     promoted = 0
     unsupported = 0
