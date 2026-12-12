@@ -524,6 +524,20 @@ async def _maybe_reindex(state: dict[str, Any]) -> None:
     save_state(state)
 
 
+async def _maybe_mirror_constitution(state: dict[str, Any]) -> None:
+    """Once a day, refresh the read-only vault copy of the constitution, so
+    the note in 13_Command Centre always matches the repo's master copy."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    if state.get("constitution_mirrored_date") == today:
+        return
+    from . import constitution
+    note = await asyncio.to_thread(constitution.mirror_to_vault)
+    if note:
+        _log_decision("constitution_mirrored", {"note": note})
+    state["constitution_mirrored_date"] = today
+    save_state(state)
+
+
 async def _maybe_google_sync(state: dict[str, Any]) -> None:
     """Pull Calendar and Gmail into the records store every GOOGLE_SYNC_MINUTES.
 
@@ -741,6 +755,7 @@ async def main() -> None:
             _log_decision("cycle_error", {"error": str(exc)})
         state = load_state()  # re-read in case pause happened mid-cycle
         await _maybe_reindex(state)
+        await _maybe_mirror_constitution(state)
         await _maybe_google_sync(state)
         await _maybe_due_push(state)
         await _maybe_weekly_report(state)

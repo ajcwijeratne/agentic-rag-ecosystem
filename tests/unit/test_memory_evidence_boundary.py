@@ -248,3 +248,40 @@ def test_remember_from_another_agent_is_evidence(iso):
     assert len(operating.list_project_memory(project="Deakin",
                                              kind=operating.CANDIDATE_KIND)) == 1
     assert iso.added == []
+
+
+def test_repetition_never_promotes_a_claim(iso):
+    """A model repeating its own claim three times is one claim counted thrice."""
+    from orchestrator import operating
+    from memory import consolidation
+
+    for _ in range(4):
+        operating.add_project_memory(
+            "Deakin", f"Deakin: {CLAIM}",
+            meta={"kind": operating.CANDIDATE_KIND, "entity": "Deakin", "fact": CLAIM})
+    result = asyncio.run(consolidation.promote_repeated_facts())
+    assert result["promotions"] == 0
+    assert iso.added == []
+
+
+def test_high_search_score_alone_never_promotes(iso, monkeypatch):
+    """Similarity decides what to read; only a supported reading promotes."""
+    from orchestrator import operating
+    from memory import consolidation
+
+    operating.add_project_memory(
+        "Deakin", f"Deakin: {CLAIM}",
+        meta={"kind": operating.CANDIDATE_KIND, "entity": "Deakin", "fact": CLAIM})
+    retriever = importlib.import_module("rag.retriever")
+
+    async def _close_match(**kw):
+        return [{"score": 0.95, "text": "Deakin contract terms are under review.", "file": "deakin.md"}]
+
+    async def _not_supported(claim, evidence):
+        return False
+
+    monkeypatch.setattr(retriever, "search", _close_match)
+    monkeypatch.setattr(consolidation, "_entailed", _not_supported)
+    result = asyncio.run(consolidation.verify_candidates())
+    assert result["promoted"] == 0 and result["unsupported"] == 1
+    assert iso.added == []

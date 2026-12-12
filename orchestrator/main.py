@@ -107,6 +107,11 @@ app.include_router(screen_router)
 from .records_api import router as records_router
 app.include_router(records_router)
 
+# Apex constitution: the rules, what enforces each, and the open gaps.
+# Read-only. 13 Dec 2026; see constitution/CONSTITUTION.md.
+from .constitution import router as constitution_router
+app.include_router(constitution_router)
+
 # ---------------------------------------------------------------------------
 # Command Centre UI (installable PWA)
 # Served same-origin as the API so the installed app and its fetch() calls both
