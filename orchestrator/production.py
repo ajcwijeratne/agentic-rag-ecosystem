@@ -440,6 +440,91 @@ def transition(production_id: str, to_state: str, actor: str = "operator", note:
     return get_production(production_id) or {}
 
 
+# Store each stage once (audit 15 Nov 2026, Phase 0 item 6).
+#
+# Each agent is handed the whole production record and, more often than not,
+# hands the whole record back with its own work filled in. That echo used to
+# be stored as the stage, so research held a copy of the brief, the script
+# held research and brief, and each copy carried the event log. On wijerco on
+# 13 Dec 2026 the "Sector Brief" record was 189,020 bytes, its script slice
+# 41,774 bytes, and the daily brief 293 KB. _own_part() keeps only what the
+# agent added: its own field, and any key that is not part of the record.
+_RECORD_KEYS = JSON_FIELDS | {
+    "production_id", "title", "project", "format", "state", "owner",
+    "created_at", "updated_at", "events", "intelligence",
+}
+# Keys only a record has, never an agent's contract output. Three or more of
+# them in one dict mean it is an echo of the record.
+_ECHO_MARKERS = frozenset({
+    "production_id", "format", "state", "created_at", "updated_at", "events",
+    "intelligence", "linked_assets", "publish_targets", "gates",
+})
+
+
+def _is_echo(value: Any) -> bool:
+    return isinstance(value, dict) and len(_ECHO_MARKERS & value.keys()) >= 3
+
+
+def _own_part(value: Any, field: str, current: Any = None) -> Any:
+    """What an agent actually produced for `field`, with echoes of the record removed.
+
+    At any depth, a dict that echoes the record is reduced to its `field`
+    content (less anything identical to the stage as already stored) plus
+    the keys that are not record keys. Everything else passes through.
+    """
+    if isinstance(value, list):
+        return [_own_part(v, field, None) for v in value]
+    if not isinstance(value, dict):
+        return value
+    if not _is_echo(value):
+        return {k: _own_part(v, field, None) for k, v in value.items()}
+    own: dict[str, Any] = {}
+    new = value.get(field)
+    if isinstance(new, dict):
+        before = current if isinstance(current, dict) else {}
+        for k, v in _own_part(new, field, None).items():
+            if before.get(k) != v:
+                own[k] = v
+    elif new not in (None, "", [], {}):
+        own[field] = _own_part(new, field, None)
+    for k, v in value.items():
+        if k not in _RECORD_KEYS:
+            own[k] = _own_part(v, field, None)
+    return own
+
+
+def compact_production(production_id: str, apply: bool = False) -> dict[str, Any]:
+    """Remove nested copies of the record from a stored production's stages.
+
+    For records written before 13 Dec 2026. Dry run unless apply=True.
+    """
+    prod = get_production(production_id)
+    if not prod:
+        raise KeyError("production not found")
+    before = {f: len(json.dumps(prod.get(f) or {}, ensure_ascii=False)) for f in _STAGE_SLICES}
+    compacted = {f: _own_part(prod.get(f) or {}, f) for f in _STAGE_SLICES}
+    after = {f: len(json.dumps(compacted[f], ensure_ascii=False)) for f in _STAGE_SLICES}
+    changed = {f: compacted[f] for f in _STAGE_SLICES if after[f] != before[f]}
+    if apply and changed:
+        update_production(production_id, **changed)
+    return {"production_id": production_id, "title": prod.get("title"), "applied": bool(apply and changed),
+            "bytes_before": sum(before.values()), "bytes_after": sum(after.values()),
+            "slices": {f: [before[f], after[f]] for f in _STAGE_SLICES if before[f] != after[f]}}
+
+
+# The stages agents write to. review is left out of the placeholder check
+# because QA quotes what it finds ("contains [Specify Sector]").
+_STAGE_SLICES = ("brief", "research", "script", "asset_plan", "edit_plan", "review")
+_PLACEHOLDER_SLICES = ("brief", "research", "script", "asset_plan", "edit_plan")
+
+
+def placeholders_in(prod: dict) -> list[str]:
+    """Unfilled template text in a production's working stages."""
+    from .placeholders import find
+
+    return find({f: prod.get(f) for f in _PLACEHOLDER_SLICES})
+
+
 def _merge_slice(existing: Any, output: dict, from_state: str, to_state: str, subagent: str) -> dict:
     base = existing if isinstance(existing, dict) else {}
     key = "outline" if to_state == "outline" else ("draft" if to_state == "draft" else subagent.replace("-", "_"))
@@ -451,11 +536,15 @@ def _merge_slice(existing: Any, output: dict, from_state: str, to_state: str, su
 
 
 def _agent_query(prod: dict, from_state: str, to_state: str, subagent: str) -> str:
+    # The event log and computed intelligence are bookkeeping, not material
+    # for the next stage, and every copy an agent echoed back used to be stored.
+    record = {k: v for k, v in prod.items() if k not in ("events", "intelligence")}
     return (
         f"Advance this content production from {from_state} to {to_state}.\n"
         f"Subagent: {subagent}.\n"
-        "Return JSON that matches your role contract.\n\n"
-        f"Production record:\n{json.dumps(prod, ensure_ascii=False, indent=2)}"
+        "Return JSON that matches your role contract. Return only your own work "
+        "for this stage; do not repeat the production record.\n\n"
+        f"Production record:\n{json.dumps(record, ensure_ascii=False, indent=2)}"
     )
 
 
@@ -552,11 +641,20 @@ async def _advance(production_id: str, actor: str = "operator") -> dict:
         return {"production": prod, "agent_output": {}, "done": True}
     next_state = STATES[idx + 1]
 
+    held = placeholders_in(prod)
+    if held:
+        return {"blocked": True, "gate": None, "reason": "placeholders", "placeholders": held,
+                "production": prod, "agent_output": [],
+                "detail": ("Unfilled template text: " + ", ".join(held) + ". Nothing moves on "
+                           "until it is filled. Cancel the production, or move it on by hand "
+                           "if the brackets are meant to stay.")}
+
     agent_outputs: list[dict[str, Any]] = []
     if next_state == "publish" and not _slice_ready(prod.get("review")):
         # Reached review before QA moved ahead of approval: review it now, so
         # the approval has a review to look at.
-        output = await _run_agent(prod, "render", "review", "qa-brand-reviewer")
+        output = _own_part(await _run_agent(prod, "render", "review", "qa-brand-reviewer"),
+                           "review", prod.get("review"))
         update_production(production_id, review=_merge_slice(prod.get("review"), output, "render", "review", "qa-brand-reviewer"))
         prod = get_production(production_id) or prod
         agent_outputs.append({"subagent": "qa-brand-reviewer", "field": "review", "output": output})
@@ -568,8 +666,8 @@ async def _advance(production_id: str, actor: str = "operator") -> dict:
                 "agent_output": agent_outputs}
 
     for subagent, field in _TRANSITION_AGENTS.get((state, next_state), []):
-        output = await _run_agent(prod, state, next_state, subagent)
         current = prod.get(field) or {}
+        output = _own_part(await _run_agent(prod, state, next_state, subagent), field, current)
         update_production(production_id, **{field: _merge_slice(current, output, state, next_state, subagent)})
         prod = get_production(production_id) or prod
         agent_outputs.append({"subagent": subagent, "field": field, "output": output})

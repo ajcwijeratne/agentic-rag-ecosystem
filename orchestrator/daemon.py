@@ -289,8 +289,15 @@ async def _dispatch_production(task: dict) -> dict[str, Any]:
         # without counting this as a failed attempt.
         return {"ok": False, "deferred": True, "error": "another step for this production is running"}
     blocked = bool(result.get("blocked"))
-    detail = {k: result.get(k) for k in ("blocked", "gate", "done") if k in result}
-    return {"ok": not blocked, "blocked_on_gate": blocked, "result": detail}
+    detail = {k: result.get(k) for k in ("blocked", "gate", "done", "reason", "placeholders") if k in result}
+    out: dict[str, Any] = {"ok": not blocked, "blocked_on_gate": blocked, "result": detail}
+    if result.get("reason") == "placeholders":
+        # No gate to approve: a person has to fill the text. Say so once, here,
+        # because the task now waits and the daemon will not pick it again.
+        out["error"] = result.get("detail") or "unfilled template text"
+        await _notify("Production held: unfilled text",
+                      f"{task.get('title')}\n{out['error']}", view="operating")
+    return out
 
 
 async def _dispatch_memory(task: dict) -> dict[str, Any]:

@@ -977,6 +977,25 @@ async def advance_document(production_id: str, actor: str = "operator") -> dict[
     did = _deliverable_for(prod)
     if not did:
         raise ValueError("No Deliverables note is linked to this production. Create documents from the Deliverables section.")
+    if state != "idea":
+        # Constitution rule conduct.no-placeholders. The note is the document,
+        # so it is what gets checked; Aaron can fill the text in the note.
+        from .placeholders import find_in_text
+
+        try:
+            _p, _fm, body = read_note(did)
+        except Exception:
+            body = ""
+        held = find_in_text(body)
+        if held:
+            detail = ("Unfilled template text: " + ", ".join(held) + ". Fill it in the note, "
+                      "then advance again.")
+            try:
+                update_note(did, {"last_error": detail})
+            except Exception:
+                pass
+            return {"blocked": True, "gate": None, "reason": "placeholders", "placeholders": held,
+                    "production": prod, "agent_output": [], "detail": detail}
     spec = get_type(prod["format"])
     result = await STEPS[(state, nxt)](prod, did, spec)
     _p, fm, _b = read_note(did)
