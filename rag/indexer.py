@@ -257,6 +257,18 @@ def chunk_with_sections(
     return pairs
 
 
+def indexable_chunks(text: str) -> list[tuple[int, str, str]]:
+    """(position, chunk, section) for every chunk worth indexing.
+
+    Heading-only chunks (a section's '---' divider) are left out. The position
+    still counts them, so the point ids of the chunks that remain do not move
+    and nothing needs embedding again; the old divider points are removed as
+    stale on the next run."""
+    from .schema import is_heading_only
+    return [(j, chunk, section) for j, (chunk, section) in enumerate(chunk_with_sections(text))
+            if not is_heading_only(chunk, section)]
+
+
 def _mtime_iso(path: Path) -> str:
     try:
         return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat()
@@ -330,7 +342,7 @@ async def index_vault(vault: Path = VAULT_PATH, full: bool = False) -> dict[str,
     all_metadata: list[dict[str, Any]] = []
 
     for rel_path, text, modified_at, source in notes:
-        for j, (chunk, section) in enumerate(chunk_with_sections(text)):
+        for j, chunk, section in indexable_chunks(text):
             chunk_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{rel_path}::{j}"))
             all_chunks.append(chunk)
             all_metadata.append({
@@ -475,7 +487,7 @@ async def index_wijerco(
     all_metadata: list[dict[str, Any]]  = []
 
     for rel_path, text, modified_at in all_files:
-        for j, (chunk, section) in enumerate(chunk_with_sections(text)):
+        for j, chunk, section in indexable_chunks(text):
             chunk_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"wijerco::{rel_path}::{j}"))
             all_chunks.append(chunk)
             all_metadata.append({
@@ -488,17 +500,35 @@ async def index_wijerco(
                 "source":      "wijerco",
             })
 
-    print(f"[indexer] Embedding {len(all_chunks)} WijerCo chunks from {len(all_files)} files...")
-    vectors = await embed_batch(all_chunks)
+    # Embed only new or changed chunks and remove ones that no longer exist,
+    # as the vault index does. Before 13 Dec 2026 every run embedded every
+    # chunk and nothing was ever removed, so a chunk that went away (a
+    # shortened file, a dropped divider) stayed searchable for good.
+    existing = await existing_texts(collection)
+    todo = [i for i, meta in enumerate(all_metadata) if existing.get(meta["chunk_id"]) != all_chunks[i]]
+    print(f"[indexer] {len(all_chunks)} WijerCo chunks from {len(all_files)} files; "
+          f"{len(todo)} new or changed, {len(all_chunks) - len(todo)} unchanged")
+    vectors = await embed_batch([all_chunks[i] for i in todo]) if todo else []
 
     points = [
         {
-            "id":      meta["chunk_id"],
+            "id":      all_metadata[i]["chunk_id"],
             "vector":  vec,
-            "payload": meta,
+            "payload": all_metadata[i],
         }
-        for vec, meta in zip(vectors, all_metadata)
+        for i, vec in zip(todo, vectors)
     ]
+
+    removed = 0
+    if existing:
+        current_ids = {meta["chunk_id"] for meta in all_metadata}
+        stale = [pid for pid in existing if pid not in current_ids]
+        if stale and len(current_ids) >= 0.5 * len(existing):
+            for i in range(0, len(stale), 500):
+                await delete_points(stale[i : i + 500], collection)
+            removed = len(stale)
+        elif stale:
+            print(f"[indexer] Not removing {len(stale)} stale WijerCo chunks: this run saw too few files.")
 
     batch_size = 256
     for i in range(0, len(points), batch_size):
@@ -518,12 +548,14 @@ async def index_wijerco(
     except Exception as exc:
         print(f"[indexer] BM25 update warning: {exc}")
 
-    _record_run(collection, len(all_files), len(points), time.monotonic() - t0)
+    _record_run(collection, len(all_files), len(all_chunks), time.monotonic() - t0)
 
     return {
         "status":         "ok",
         "files_indexed":  len(all_files),
-        "chunks_total":   len(points),
+        "chunks_total":   len(all_chunks),
+        "chunks_embedded": len(points),
+        "chunks_removed": removed,
         "collection":     collection,
         "wijerco_path":   str(wijerco_path),
     }

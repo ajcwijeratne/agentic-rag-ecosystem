@@ -25,18 +25,9 @@ sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
 
-def _facts_present(answer: str, item) -> bool:
-    a = answer.lower()
-    if item.expected_all and not all(s.lower() in a for s in item.expected_all):
-        return False
-    if item.expected_any and not any(s.lower() in a for s in item.expected_any):
-        return False
-    return True
-
-
 async def run(model_key: str | None) -> tuple[int, int, float, list[str]]:
     from harness.eval_suite import deterministic_score
-    from harness.golden import GOLDEN
+    from harness.golden import GOLDEN, facts_present
     from orchestrator.context_assembler import CITATION_SYSTEM_PROMPT, assemble
     from orchestrator.fallback_chain import call_with_fallback
     from rag.retriever import search
@@ -50,13 +41,19 @@ async def run(model_key: str | None) -> tuple[int, int, float, list[str]]:
         resp = await call_with_fallback(user_message=user, system_prompt=CITATION_SYSTEM_PROMPT,
                                         max_tier=1, force_model_key=model_key)
         answer = resp.content or ""
-        facts = _facts_present(answer, item)
+        facts = facts_present(answer, item)
         style = deterministic_score(answer).score
         ok = facts and style >= 0.5 and not resp.error
         passed += 1 if ok else 0
         cost += float(resp.cost_usd or 0)
         why = "" if ok else (" error: " + str(resp.error)[:80] if resp.error
                              else " missing facts" if not facts else f" style {style:.2f}")
+        if not facts and not resp.error:
+            # Was the fact in the context at all? Tells search apart from the model.
+            in_ctx = facts_present(assembled["rendered"], item)
+            snippet = " ".join(answer.split())[:140]
+            why += f"; fact in context: {'yes' if in_ctx else 'no'}; answer: {snippet}"
+
         lines.append(f"  {'PASS' if ok else 'FAIL'} {item.id} ({resp.model_label}){why}")
     return passed, len(GOLDEN), cost, lines
 

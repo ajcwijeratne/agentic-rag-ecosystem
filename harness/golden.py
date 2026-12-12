@@ -12,6 +12,7 @@ so it stays maintainable as models change.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 
@@ -87,3 +88,21 @@ GOLDEN: list[GoldenItem] = [
         expected_any=["4-6 hours", "4–6 hours", "4 to 6 hours"],
     ),
 ]
+
+
+def _has(answer_lower: str, fact: str) -> bool:
+    """The fact appears in the answer, starting at a word boundary. Plain
+    substring matching let "EY" pass on "they" or "key" (13 Dec 2026). The
+    end is left open so plurals still count ("Diagnostic Sprints")."""
+    return re.search(r"(?<![a-z0-9])" + re.escape(fact.lower()), answer_lower) is not None
+
+
+def facts_present(answer: str, item: GoldenItem) -> bool:
+    """True when the answer holds all expected_all facts and at least one
+    expected_any fact. Shared by the live eval and deploy/golden_compare.py."""
+    a = (answer or "").lower()
+    if item.expected_all and not all(_has(a, s) for s in item.expected_all):
+        return False
+    if item.expected_any and not any(_has(a, s) for s in item.expected_any):
+        return False
+    return True

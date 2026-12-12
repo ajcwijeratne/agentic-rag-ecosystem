@@ -9,6 +9,8 @@ to populate `section`, `modified_at`, and `chunk_id` on existing collections.
 
 from __future__ import annotations
 
+import hashlib
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -101,7 +103,7 @@ class Chunk:
         """Stable key for dedupe before text-overlap is computed."""
         if self.chunk_id:
             return self.chunk_id
-        return f"{self.file}::{self.text[:80]}"
+        return text_key(self.file, self.text)
 
     def source_ref(self) -> dict[str, Any]:
         """The provenance record attached to an answer's `sources` list."""
@@ -130,3 +132,37 @@ class Chunk:
             if self.thumbnail_path:
                 ref["thumbnail_path"] = self.thumbnail_path
         return ref
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Chunk identity and heading-only chunks (13 Dec 2026)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def text_key(file: str, text: str) -> str:
+    """Key for "the same chunk" when results from two searches are merged.
+
+    The whole text, hashed. Until 13 Dec 2026 the merge used the first 80
+    characters, but every section-aware chunk starts with its heading path
+    ("Title > Section > Subsection"), which is often longer than that. All the
+    chunks of one section then counted as one, and only the first survived."""
+    digest = hashlib.sha1((text or "").encode("utf-8", "replace")).hexdigest()
+    return f"{file}::{digest}"
+
+
+_BODY_WORD_RE = re.compile(r"[A-Za-z0-9]{2,}")
+
+
+def chunk_body(text: str, section: str = "") -> str:
+    """The chunk text without the heading path the section-aware chunker puts
+    in front of it ("Title > Section\n\n<body>")."""
+    head, sep, rest = (text or "").partition("\n\n")
+    if sep and section and head.strip().endswith(section.strip()):
+        return rest
+    return text or ""
+
+
+def is_heading_only(text: str, section: str = "") -> bool:
+    """True for a chunk with a heading and no content, such as a '---' divider
+    left at the end of a section. Its heading path matches questions about the
+    section very well, so it outranked the chunks that hold the answer."""
+    return len(_BODY_WORD_RE.findall(chunk_body(text, section))) < 2

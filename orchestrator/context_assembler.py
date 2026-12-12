@@ -154,7 +154,9 @@ def assemble(
     def blended(c: Chunk) -> float:
         base = _effective_score(c)
         rec = _recency_factor(c.modified_at, now)
-        return base * (1.0 + RECENCY_WEIGHT * rec)
+        # abs(): reranker scores can be negative, and multiplying a negative
+        # score by more than 1 pushed recent chunks down, not up.
+        return base + abs(base) * RECENCY_WEIGHT * rec
 
     objs.sort(key=blended, reverse=True)
 

@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from .embedder import embed_text
 from .reranker import rerank
-from .schema import Chunk
+from .schema import Chunk, is_heading_only, text_key
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +208,10 @@ def _rrf_merge(
     items:  dict[str, dict]  = {}
 
     def key(chunk: dict) -> str:
-        return f"{chunk.get('file','')}__{chunk.get('text','')[:80]}"
+        # Whole text, not its first 80 characters: section-aware chunks start
+        # with a heading path that is often longer, and every chunk of a
+        # section then merged into one (13 Dec 2026).
+        return text_key(chunk.get("file", ""), chunk.get("text", ""))
 
     for rank, chunk in enumerate(dense_results):
         k_ = key(chunk)
@@ -289,14 +292,18 @@ def _bm25_search(query: str, top_k: int, collection: str = QDRANT_COLLECTION) ->
     payloads        = _bm25_payloads.get(collection, [])
     tokenized_query = _tokenize(query)
     scores          = bm25.get_scores(tokenized_query)
-    top_indices     = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:top_k]
+    ordered         = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
 
     results = []
-    for idx in top_indices:
-        if scores[idx] <= 0:
-            continue
+    for idx in ordered:
+        if len(results) >= top_k or scores[idx] <= 0:
+            break
         payload = dict(payloads[idx]) if idx < len(payloads) else {}
         payload.setdefault("text", corpus[idx])
+        # A heading-only chunk is short, so keyword scoring ranks it first
+        # for any question that names its section. Skip it.
+        if is_heading_only(payload.get("text", ""), payload.get("section", "")):
+            continue
         results.append(
             Chunk.from_qdrant_payload(
                 payload,
@@ -337,6 +344,8 @@ async def search(
     except Exception as exc:
         logger.error(f"[retriever] Dense search failed: {exc}")
         dense_results = []
+    dense_results = [c for c in dense_results
+                     if not is_heading_only(c.get("text", ""), c.get("section", ""))]
 
     # Miss logging: nothing semantically close in the corpus for this query.
     dense_top = max((c.get("score", 0.0) or 0.0) for c in dense_results) if dense_results else 0.0

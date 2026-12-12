@@ -127,18 +127,18 @@ async def index_to_kb(filename: str, text: str) -> dict[str, Any]:
     # Section-aware chunking shares the indexer's logic; fall back to plain
     # word-window chunking if the indexer import is unavailable.
     try:
-        from rag.indexer import chunk_with_sections
-        pairs = chunk_with_sections(text)
+        from rag.indexer import indexable_chunks
+        triples = indexable_chunks(text)
     except Exception:
-        pairs = [(c, "") for c in _chunk(text)]
+        triples = [(i, c, "") for i, c in enumerate(_chunk(text))]
 
-    if not pairs:
+    if not triples:
         return {"status": "error", "message": "No extractable text"}
 
     uploaded_at = datetime.now(timezone.utc).isoformat()
-    chunks    = [c for c, _ in pairs]
+    chunks    = [c for _, c, _ in triples]
     metadata  = []
-    for i, (chunk, section) in enumerate(pairs):
+    for i, chunk, section in triples:
         metadata.append({
             "file":        filename,
             "text":        chunk,

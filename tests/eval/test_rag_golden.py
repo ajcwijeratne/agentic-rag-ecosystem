@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-from harness.golden import GOLDEN
+from harness.golden import GOLDEN, facts_present
 
 
 def _live_or_skip():
@@ -22,15 +22,6 @@ def _live_or_skip():
             pytest.skip("qdrant not reachable")
     except Exception:
         pytest.skip("qdrant not reachable")
-
-
-def _facts_present(answer: str, item) -> bool:
-    a = answer.lower()
-    if item.expected_all and not all(s.lower() in a for s in item.expected_all):
-        return False
-    if item.expected_any and not any(s.lower() in a for s in item.expected_any):
-        return False
-    return True
 
 
 @pytest.mark.live
@@ -57,6 +48,6 @@ def test_golden_answer(item):
         force_model_key=os.getenv("EVAL_FORCE_MODEL") or None))
 
     answer = resp.content or ""
-    assert _facts_present(answer, item), f"[{item.id}] missing expected facts. Answer: {answer[:300]}"
+    assert facts_present(answer, item), f"[{item.id}] missing expected facts. Answer: {answer[:300]}"
     # Style: deterministic score should not be terrible.
     assert deterministic_score(answer).score >= 0.5, f"[{item.id}] weak style score"
