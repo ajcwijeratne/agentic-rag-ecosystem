@@ -93,6 +93,10 @@ def add_proposal(
     heldout_delta:  float,
     evidence:       dict,
 ) -> str:
+    # Constitution rule change.only-aaron-amends (adopted by Aaron, 13 Dec
+    # 2026): a proposal may never target the constitution or the Guard, or
+    # reach outside the WijerCo agent folder.
+    _refuse_protected(target_file)
     pid = str(uuid.uuid4())
     with _db() as conn:
         conn.execute(
@@ -103,6 +107,16 @@ def add_proposal(
              baseline_score, candidate_score, heldout_delta, json.dumps(evidence)),
         )
     return pid
+
+
+def _refuse_protected(target_file: str) -> None:
+    from orchestrator.guard import protected_path, record
+
+    why = protected_path(target_file, WIJERCO_PATH)
+    if why:
+        record("change", str(target_file), "refused", rule="change.only-aaron-amends",
+               actor="self-improve", detail={"why": why})
+        raise PermissionError(f"proposal refused: {why}")
 
 
 def list_proposals(status: str | None = "pending") -> list[dict]:
@@ -147,6 +161,10 @@ def accept_proposal(pid: str) -> dict:
     if p["status"] != "pending":
         return {"status": "error", "message": f"proposal already {p['status']}"}
 
+    try:
+        _refuse_protected(p["target_file"])
+    except PermissionError as exc:
+        return {"status": "error", "message": str(exc)}
     target = WIJERCO_PATH / p["target_file"]
     if not target.exists():
         return {"status": "error", "message": f"target file missing: {target}"}

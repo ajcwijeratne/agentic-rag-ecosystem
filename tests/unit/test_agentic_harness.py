@@ -92,11 +92,12 @@ def test_match_department_none_for_aaron_or_missing():
 # Autonomous tool gating (agent_executor)
 # ---------------------------------------------------------------------------
 
-def test_gate_reason_flags_external_actions():
-    from orchestrator import agent_executor as ae
-    assert ae._gate_reason("send_email", "Send Email") == "send"
-    assert ae._gate_reason("publish_workflow", None) == "publish"
-    assert ae._gate_reason("create_content_production", "create_content_production") is None
+def test_unplaced_tools_need_approval_whatever_their_name():
+    """The Guard replaced the 22-keyword gate on 13 Dec 2026 (see test_guard.py)."""
+    from orchestrator import guard
+    for name in ("send_email", "publish_workflow", "share_file", "reply_to_thread"):
+        assert guard.tool_tier(name)["tier"] == "approve", name
+    assert guard.tool_tier("create_content_production")["tier"] == "act"
 
 
 @pytest.mark.asyncio
@@ -108,16 +109,20 @@ async def test_execute_refuses_gated_tool_when_autonomous():
 
 
 @pytest.mark.asyncio
-async def test_execute_gate_does_not_apply_when_not_autonomous():
+async def test_unplaced_tool_with_aaron_present_waits_for_his_approval(monkeypatch):
+    """Aaron, 13 Dec 2026: a tool not yet placed needs approval. With him
+    present it becomes an approval card instead of running, and is not sent
+    to n8n. The ledger is isolated by tests/conftest.py."""
     from orchestrator import agent_executor as ae
-    # An unrecognised name isn't a local tool, so this falls through to the
-    # n8n path (and fails there, since nothing's listening in tests) rather
-    # than being refused by the autonomous gate — proving gating is opt-in.
-    # Deliberately NOT calling a real local tool here: that would hit the
-    # live production/media DB, which is exactly the cross-test pollution
-    # this suite's isolated tmp-DB fixtures exist to avoid.
-    result = await ae._execute("unknown_tool_xyz", {}, {})
-    assert "[gated" not in result
+    from orchestrator import guard, n8n_client
+
+    async def _no_n8n(*a, **k):
+        raise AssertionError("an unplaced tool must not run")
+
+    monkeypatch.setattr(n8n_client, "call_tool", _no_n8n)
+    result = await ae._execute("unknown_tool_xyz", {"x": 1}, {})
+    assert "[gated" not in result and "waiting for Aaron" in result
+    assert [a["tool"] for a in guard.list_actions(status="proposed")] == ["unknown_tool_xyz"]
 
 
 # ---------------------------------------------------------------------------

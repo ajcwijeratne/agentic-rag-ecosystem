@@ -240,6 +240,17 @@ async def _call_deepseek(model_id: str, system: str, user: str, history: list[di
 # Main entry point
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _guard_note_call(provider: str, model_key: str) -> None:
+    """Tell the Guard which provider is about to see this request's context
+    (constitution rule data.vault-work-notes logs vault work notes sent to a
+    cloud model). Never blocks the call."""
+    try:
+        from .guard import on_model_call
+        on_model_call(provider, model_key)
+    except Exception:
+        pass
+
+
 async def call_model(
     user_message:    str,
     system_prompt:   str = "",
@@ -270,6 +281,7 @@ async def call_model(
     spec  = opt.model
     t0    = time.monotonic()
     error = None
+    _guard_note_call(spec.provider, opt.model_key)
 
     try:
         provider_fn = {
@@ -340,6 +352,7 @@ async def stream_model(
     history   = history or []
     opt       = pick_model(user_message, system_prompt, force_model_key=model_key)
     spec      = opt.model
+    _guard_note_call(spec.provider, opt.model_key)
 
     if spec.provider == "ollama":
         async for chunk in _stream_ollama(spec.model_id, system_prompt, user_message, history):

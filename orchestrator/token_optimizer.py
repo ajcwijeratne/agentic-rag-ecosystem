@@ -159,6 +159,13 @@ def pick_model(
 
     # If forced, validate and return early
     if force_model_key:
+        from .llm_registry import MODELS, local_only
+        # A forced cloud model is ignored while no cloud call is allowed. Until
+        # 13 Dec 2026 the model picker could reach a cloud provider even with
+        # LLM_LOCAL_ONLY=1 (constitution rule data.local-only-mode).
+        if force_model_key in MODELS and local_only() and MODELS[force_model_key].provider != "ollama":
+            force_model_key = None
+    if force_model_key:
         from .llm_registry import MODELS
         if force_model_key in MODELS:
             m = MODELS[force_model_key]

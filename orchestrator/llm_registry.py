@@ -143,8 +143,20 @@ def _local_caps() -> set[str]:
 
 
 def local_only() -> bool:
-    """True when the system must run without any cloud provider."""
-    return os.getenv("LLM_LOCAL_ONLY", "0").strip().lower() in ("1", "true", "yes", "on")
+    """True when no cloud provider may be called.
+
+    Either the whole system is in independent mode (LLM_LOCAL_ONLY=1), or the
+    current request holds content that must stay on local models: the Guard's
+    privacy check (constitution rule data.work-local; Aaron, 13 Dec 2026:
+    switch to the local model rather than refuse).
+    """
+    if os.getenv("LLM_LOCAL_ONLY", "0").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    try:
+        from .guard import requires_local
+        return requires_local()
+    except Exception:
+        return False
 
 
 MODELS: dict[str, ModelSpec] = {

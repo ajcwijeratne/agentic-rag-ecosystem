@@ -140,7 +140,10 @@ async def _answer_question(msg: InboxMessage) -> dict[str, Any]:
     )
     user = f"{context}\n\nQuestion: {msg.text}" if context else msg.text
     resp = await call_with_fallback(user_message=user, system_prompt=system, max_tier=2)
-    return {"kind": "answer", "answer": resp.content or "", "memory_used": bool(context)}
+    from .guard import review_answer  # conduct.never-claim-action: no tools on this path
+
+    return {"kind": "answer", "answer": review_answer(resp.content or "", acted=False),
+            "memory_used": bool(context)}
 
 
 def _create_task(msg: InboxMessage) -> dict[str, Any]:

@@ -315,7 +315,17 @@ async def _dispatch_memory(task: dict) -> dict[str, Any]:
 
 
 async def run_task(task: dict) -> dict[str, Any]:
-    """Dispatch one task by type. Returns {ok, ...detail}."""
+    """Dispatch one task by type. Returns {ok, ...detail}.
+
+    Each task runs in its own Guard scope, so what one task retrieved never
+    shapes the model choice of the next (constitution rule data.work-local)."""
+    from . import guard
+
+    with guard.scope(f"daemon:{task.get('type')}:{str(task.get('task_id') or '')[:8]}"):
+        return await _run_task(task)
+
+
+async def _run_task(task: dict) -> dict[str, Any]:
     kind = task.get("type")
     if kind == "agent":
         return await _dispatch_agent(task)

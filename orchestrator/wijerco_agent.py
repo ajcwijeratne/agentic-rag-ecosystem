@@ -493,8 +493,17 @@ async def call_wijerco_agent(
     except Exception:
         pass
 
+    # The Guard checks the answer for claims of action: this path has no
+    # tools, so any "I have sent ..." is false (conduct.never-claim-action).
+    answer = response.content
+    try:
+        from .guard import review_answer
+        answer = review_answer(response.content or "", acted=False)
+    except Exception:
+        pass
+
     return {
-        "answer":        response.content,
+        "answer":        answer,
         "department":    department,
         "model_key":     response.model_key,
         "model_label":   response.model_label,

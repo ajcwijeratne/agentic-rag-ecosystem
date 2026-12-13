@@ -31,6 +31,10 @@ GATES = (
     # Gmail drafts and tentative calendar holds (orchestrator/google_actions.py).
     # Approval creates the draft or hold; nothing is ever sent.
     "google_action",
+    # A tool call the Guard held for Aaron's one-tap approval: a tool not yet
+    # placed in a tier, or one placed in the approve tier (orchestrator/guard.py,
+    # constitution rule authority.tiered-when-present). Approval runs it once.
+    "tool_call",
 )
 
 _DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
@@ -125,6 +129,20 @@ def approve(gate: str, target_id: str, actor: str = "operator", note: str = "", 
     if gate == "generated_image" and status == "approved":
         _mark_generated_assets_reviewed(target_id, actor, note)
     audit_log("governance.approve", row)
+    try:
+        from orchestrator import guard
+
+        guard.record("approval", f"{gate}:{target_id}", status, rule="authority.gates",
+                     actor=actor, detail={"note": note[:300]} if note else None)
+    except Exception:  # noqa: BLE001 - the ledger never blocks an approval
+        pass
+    if gate == "tool_call":
+        try:
+            from orchestrator import guard
+
+            guard.on_gate_decision(row)
+        except Exception as exc:  # noqa: BLE001 - approval is recorded regardless
+            audit_log("guard.hook_error", {"target_id": target_id, "error": str(exc)[:300]})
     if gate == "google_action":
         try:
             from orchestrator import google_actions
@@ -354,4 +372,10 @@ def pending() -> dict[str, list]:
         items.extend(google_actions.pending())
     except Exception as exc:  # noqa: BLE001 - production approvals still list
         audit_log("google_actions.pending_error", {"error": str(exc)[:300]})
+    try:
+        from orchestrator import guard
+
+        items.extend(guard.pending())
+    except Exception as exc:  # noqa: BLE001 - other approvals still list
+        audit_log("guard.pending_error", {"error": str(exc)[:300]})
     return {"items": items}

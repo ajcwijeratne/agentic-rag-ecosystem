@@ -1,0 +1,56 @@
+# Apex constitution: which tier each tool sits in.
+#
+# Read by orchestrator/guard.py before any tool runs. Rules behind it:
+#   authority.decision-rights            the three tiers
+#   authority.unknown-tool-needs-approval a tool not listed here needs approval
+#   authority.tiered-when-present        how each tier behaves with Aaron present
+#
+# Tiers
+#   act       runs on its own, with or without Aaron present
+#   approve   unattended: refused, and the task waits for a decision
+#             present:    queued as an approval card (Approve view, Telegram);
+#                         it runs when Aaron approves it
+#   human     refused on every route; a person does it
+#
+# A tool not listed here is "approve", or "human" when its name touches a
+# human-only area (grades, admissions, misconduct, employment, credentials).
+# Only Aaron places a tool (rule change.only-aaron-amends). Placed 13 Dec 2026.
+
+version: 1
+
+human_only_words: [grade, grading, admission, misconduct, terminate, dismiss, employ, payroll, credential]
+
+tools:
+
+  # Content Studio. Drafting work; the production gates hold publishing,
+  # paid jobs, client material and generated images for approval.
+  create_content_production:                {tier: act}
+  advance_content_production:               {tier: act}
+  advance_content_production_until_blocked: {tier: act}
+  get_content_production:                   {tier: act}
+  list_content_productions:                 {tier: act}
+  list_media_tools:                         {tier: act}
+  generate_media_for_production:            {tier: act}
+  generate_planned_media_for_production:    {tier: act}
+
+  # Operating plans and tasks: Apex's own work records.
+  create_operating_plan:                    {tier: act}
+  generate_operating_plan:                  {tier: act}
+  add_operating_task:                       {tier: act}
+  update_operating_task:                    {tier: act}
+  activate_operating_plan:                  {tier: act, note: "Aaron's placement, 13 Dec 2026"}
+  get_operating_daily_brief:                {tier: act}
+
+  # Google. Proposing only queues a google_action approval; nothing is sent.
+  propose_gmail_draft:                      {tier: act}
+  propose_calendar_hold:                    {tier: act}
+
+  # Memory and the vault.
+  remember_project_fact:                    {tier: act, note: "records evidence, never knowledge"}
+  sync_operating_plan_to_obsidian:          {tier: act, note: "Aaron's placement, 13 Dec 2026"}
+  import_obsidian_project_memory:           {tier: act, note: "reads Aaron's own notes"}
+
+  # n8n tools live on wijerco on 13 Dec 2026. Both route a query to an agent
+  # for a drafted answer.
+  call_wijerco_agent:                       {tier: act}
+  call_wijerco_quality:                     {tier: act}

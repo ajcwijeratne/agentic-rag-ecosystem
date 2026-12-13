@@ -23,6 +23,14 @@ def _clear_proxies(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_guard_ledger(tmp_path, monkeypatch):
+    """Every test gets its own Guard ledger. Approvals, memory writes and Guard
+    decisions all write to it, and no test may write into a real one (the
+    lesson of 4 Sep 2026, when the suite filled live memory)."""
+    monkeypatch.setenv("LEDGER_DB_PATH", str(tmp_path / "ledger.db"))
+
+
 def _service_up(url: str, timeout: float = 1.0) -> bool:
     try:
         import httpx

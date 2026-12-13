@@ -73,7 +73,7 @@ def _split(ref: str) -> tuple[str, str]:
 
 
 def test_header():
-    assert DATA["version"] == 1
+    assert isinstance(DATA["version"], int) and DATA["version"] >= 1
     assert isinstance(DATA["adopted"], dt.date)
     assert RULES, "no rules"
 

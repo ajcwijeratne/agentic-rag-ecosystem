@@ -71,6 +71,10 @@ app = FastAPI(
 )
 
 app.add_middleware(CORSMiddleware, **cors_kwargs())
+# The Guard's per-request data scope: what classes of data a request holds,
+# so work-only content never reaches a cloud model (orchestrator/guard.py).
+from .guard import ScopeMiddleware
+app.add_middleware(ScopeMiddleware)
 
 # Command Centre dashboard pages (deliverables, content, engagements, KB,
 # memory overview, sector intel, routing inspector, scheduled runs)
@@ -111,6 +115,11 @@ app.include_router(records_router)
 # Read-only. 13 Dec 2026; see constitution/CONSTITUTION.md.
 from .constitution import router as constitution_router
 app.include_router(constitution_router)
+
+# The Guard: GET /ledger, GET /guard/tools, GET /guard/actions. Read-only;
+# tool-call approvals go through /governance like every other gate.
+from .guard import router as guard_router
+app.include_router(guard_router)
 
 # ---------------------------------------------------------------------------
 # Command Centre UI (installable PWA)

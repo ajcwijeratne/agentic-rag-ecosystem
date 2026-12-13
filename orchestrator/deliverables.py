@@ -438,10 +438,16 @@ async def _retrieve(query: str, top_k: int = 8) -> list[dict[str, Any]]:
         return list(asyncio.run(search(query, top_k=top_k)))
 
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_search_in_own_loop), timeout=90)
+        hits = await asyncio.wait_for(asyncio.to_thread(_search_in_own_loop), timeout=90)
     except Exception as exc:  # noqa: BLE001 - retrieval is best effort
         logger.info("deliverables retrieval skipped: %s", exc)
         return []
+    try:
+        from .guard import note_context  # constitution rule data.work-local
+        note_context(hits)
+    except Exception:
+        pass
+    return hits
 
 
 def _clean_markdown(text: str, title: str) -> str:

@@ -701,42 +701,36 @@ async def _execute_local_tool(func_name: str, args: dict) -> str:
 
 
 # ───────────────────────────────────────────────────────────────────────
-# Autonomous-mode tool gating
+# Tool authority: the Guard decides (orchestrator/guard.py)
 # ───────────────────────────────────────────────────────────────────────
-# When a task runs unattended (no human watching the turn — the operating
-# daemon is the caller), the WijerCo Decision Rights doc reserves a class of
-# actions for human approval: external communications, publishing, payments
-# and contracts, and anything touching academic/regulatory records. Chat
-# (Aaron present) is unaffected — this only applies when run_agentic_turn is
-# called with autonomous=True (see orchestrator/agentic_harness.py).
-_GATE_KEYWORDS = (
-    "send", "email", "publish", "post", "tweet", "dm", "message_customer",
-    "deploy", "invoice", "payment", "pay", "charge", "refund", "contract",
-    "sign", "grade", "admission", "misconduct", "delete", "terminate",
-    "credential", "purchase",
-)
-
-
-def _gate_reason(func_name: str, display_name: str | None = None) -> str | None:
-    """Return the matched keyword if this tool is gated for autonomous use, else None."""
-    haystack = f"{func_name} {display_name or ''}".lower()
-    for kw in _GATE_KEYWORDS:
-        if kw in haystack:
-            return kw
-    return None
+# Until 13 Dec 2026 a list of 22 keywords, matched inside tool names, gated
+# tools on unattended runs only. It refused create_design and assign_task
+# ("sign"), admin_report ("dm"), and let share_file, update_calendar_event
+# and reply_to_thread run. Every tool now has a tier in
+# constitution/tools.yaml; a tool not placed there needs approval (Aaron,
+# 13 Dec 2026), and human-only work is refused on every route.
 
 
 async def _execute(func_name: str, args: dict, name_map: dict[str, str], autonomous: bool = False) -> str:
-    """Run a local or n8n tool and return its result as a string."""
-    if autonomous:
-        display = name_map.get(func_name, func_name)
-        reason = _gate_reason(func_name, display)
-        if reason:
-            return (
-                f"[gated: '{display}' looks like it {reason}s something, which needs a human present. "
-                "It was NOT run. Do not retry it or look for a workaround. Finish this turn with "
-                "STATUS: needs-decision and DECISION NEEDED naming this exact action and why it's needed.]"
-            )
+    """Run a local or n8n tool and return its result as a string.
+
+    The Guard decides first. act: run. approve: unattended, refused so the
+    task waits for a decision; with Aaron present, queued as an approval card
+    that runs the call once he approves. human: refused on every route.
+    """
+    from . import guard
+
+    display = name_map.get(func_name, func_name)
+    decision = guard.authorize(func_name, display, unattended=autonomous)
+    if decision.action == "refuse":
+        return decision.message
+    if decision.action == "queue":
+        action = guard.queue_tool_call(func_name, display, args or {}, tier=decision.tier,
+                                       reason=f"Apex asked to run {display}. It is not yet placed in a tier."
+                                       if not decision.placed else f"{display} needs your approval.")
+        return (f"[waiting for Aaron: '{display}' needs his approval before it runs. It was NOT run yet. "
+                f"An approval card is in Approve and on Telegram (action {action.get('action_id')}). "
+                "Tell Aaron it is waiting for him; do not say it was done.]")
 
     if func_name in _LOCAL_TOOL_NAMES:
         try:
@@ -849,7 +843,47 @@ _AUTONOMOUS_GUIDANCE = (
 )
 
 
+def _tool_ran(result: str) -> bool:
+    """True when a tool result means the tool actually did its work."""
+    return not any(m in (result or "") for m in ("[tool error", "[gated", "[refused", "[waiting for Aaron"))
+
+
 async def run_agentic_turn(
+    user_message:    str,
+    system_prompt:   str,
+    history:         list[dict] | None = None,
+    max_tier:        int = 3,
+    force_model_key: str | None = None,
+    autonomous:      bool = False,
+    cost_task_type:  str = "wijerco/agentic",
+) -> AsyncGenerator[dict, None]:
+    """One tool-using turn, checked by the Guard on the way out.
+
+    When the reply claims an action ("I have sent ...") and no tool in this
+    turn actually ran, a correction is added before the end event
+    (constitution rule conduct.never-claim-action). Tokens already streamed
+    cannot be taken back, so the correction is appended, never silent.
+    """
+    from . import guard
+
+    said: list[str] = []
+    acted = False
+    async for ev in _agentic_turn(user_message, system_prompt, history, max_tier,
+                                  force_model_key, autonomous, cost_task_type):
+        kind = ev.get("type")
+        if kind == "token":
+            said.append(str(ev.get("token") or ""))
+        elif kind == "tool_result" and ev.get("ok"):
+            acted = True
+        elif kind == "end":
+            text = "".join(said)
+            if not acted and guard.check_claims(text):
+                guard.review_answer(text, acted=False)  # records it in the ledger
+                yield {"type": "token", "token": guard.CORRECTION, "done": False}
+        yield ev
+
+
+async def _agentic_turn(
     user_message:    str,
     system_prompt:   str,
     history:         list[dict] | None = None,
@@ -866,13 +900,20 @@ async def run_agentic_turn(
       {"type":"end","done": True, "model_label","provider","cost_usd",...}
 
     autonomous=True is for unattended dispatch (the operating daemon): a class
-    of tool calls that need a human present are gated (see _gate_reason)
+    of tool calls that need a human present are refused (see guard.authorize)
     instead of executed, and the model is told so up front. Every turn's cost
     is recorded to the cost ledger under cost_task_type either way — this was
     previously only true for the non-tool chat path.
     """
     history = history or []
     tools, name_map = await get_available_tools()
+
+    # No cloud call allowed (independent mode, or the Guard holds work-only
+    # content in this request): local models cannot run a tool loop at a
+    # usable speed on wijerco, so answer without tools on the local model.
+    from .llm_registry import local_only
+    if local_only():
+        tools = []
 
     # No tools available — defer to the normal non-tool streaming path.
     if not tools:
@@ -883,6 +924,11 @@ async def run_agentic_turn(
 
     model_key = _pick_tool_model(user_message, system_prompt, max_tier, force_model_key)
     spec      = MODELS[model_key]
+    try:
+        from .guard import on_model_call
+        on_model_call(spec.provider, model_key)
+    except Exception:
+        pass
 
     # Bias the model toward acting rather than looping on discovery tools.
     system_prompt = (system_prompt or "") + _TOOL_USE_GUIDANCE
@@ -974,7 +1020,7 @@ async def _openai_loop(spec, system, user, history, tools, name_map, autonomous:
                 yield {"type": "tool_call", "tool": name_map.get(tc.function.name, tc.function.name), "args": args}
                 result = await _execute(tc.function.name, args, name_map, autonomous=autonomous)
                 yield {"type": "tool_result", "tool": name_map.get(tc.function.name, tc.function.name),
-                       "ok": "[tool error" not in result and "[gated" not in result}
+                       "ok": _tool_ran(result)}
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": result[:6000]})
             continue
 
@@ -1039,7 +1085,7 @@ async def _anthropic_loop(spec, system, user, history, tools, name_map, autonomo
                     yield {"type": "tool_call", "tool": name_map.get(block.name, block.name), "args": block.input}
                     result = await _execute(block.name, block.input, name_map, autonomous=autonomous)
                     yield {"type": "tool_result", "tool": name_map.get(block.name, block.name),
-                           "ok": "[tool error" not in result and "[gated" not in result}
+                           "ok": _tool_ran(result)}
                     tool_results.append({"type": "tool_result", "tool_use_id": block.id, "content": result[:6000]})
             messages.append({"role": "user", "content": tool_results})
             continue

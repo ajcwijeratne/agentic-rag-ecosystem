@@ -22,8 +22,9 @@
 # Amendments: only Aaron amends this file (rule change.only-aaron-amends).
 # Git history is the record of every amendment.
 
-version: 1
+version: 2
 adopted: 2026-12-13
+amended: 2026-12-13   # Phase B: the Guard; Article 7 adopted by Aaron
 plan: WijerHQ project doc claude/apex-constitution-plan-2026-12-13.md
 
 rules:
@@ -55,25 +56,26 @@ rules:
       publish, change authoritative records, commit money, accept terms or make
       public claims. Some decisions stay with a person: academic governance,
       grading, admissions exceptions, safety, employment, legal, financial and
-      privacy accountability.
+      privacy accountability. Each tool sits in one tier in
+      constitution/tools.yaml, and the Guard checks it before every call.
     source: workforce/AGENTS/DECISION-RIGHTS.md
     status: in_force
     enforced_by:
+      - orchestrator/guard.py::tool_tier
+      - orchestrator/guard.py::authorize
       - orchestrator/governance.py::check
-      - orchestrator/agent_executor.py::_gate_reason
     tests:
+      - tests/unit/test_guard.py::test_human_tier_is_refused_on_every_route
+      - tests/unit/test_guard.py::test_unplaced_tool_in_a_human_only_area_is_human_tier
       - tests/unit/test_production_governance.py::test_publish_gate_blocks_and_approval_unblocks
-      - tests/unit/test_agentic_harness.py::test_execute_refuses_gated_tool_when_autonomous
     prose_only: false
     untested: false
-    phase: B (the Guard replaces keyword matching with a tier per tool)
-
   - id: authority.gates
     article: authority
     text: >-
-      Seven named gates hold work for approval: public_claim, generated_image,
-      client_sensitive, paid_job, external_publish, clone_output and
-      google_action. Nothing behind a gate runs until an approval is recorded
+      Eight named gates hold work for approval: public_claim, generated_image,
+      client_sensitive, paid_job, external_publish, clone_output, google_action
+      and tool_call. Nothing behind a gate runs until an approval is recorded
       with the approver's name.
     source: orchestrator/governance.py
     status: in_force
@@ -85,9 +87,9 @@ rules:
       - tests/unit/test_production_governance.py::test_publish_gate_blocks_and_approval_unblocks
       - tests/unit/test_independence.py::test_inbox_rejects_unknown_gate
       - tests/unit/test_phase4_operating_layer.py::test_governance_pending_approve_history_and_audit
+      - tests/unit/test_guard.py::test_approval_card_runs_the_call_once_approved
     prose_only: false
     untested: false
-
   - id: authority.daemon-never-approves
     article: authority
     text: >-
@@ -104,49 +106,75 @@ rules:
   - id: authority.unattended-gating
     article: authority
     text: >-
-      When no one is watching, a tool that sends, publishes, pays, signs,
-      deletes, or touches grades or admissions is refused, and the task waits
-      for a decision.
-    source: agentic harness, 31 Aug 2026
+      When no one is watching, a tool that is not in the act tier is refused,
+      and the task waits for a decision. That covers every tool not yet placed,
+      whatever its name.
+    source: agentic harness, 31 Aug 2026; the Guard, 13 Dec 2026
     status: in_force
     enforced_by:
-      - orchestrator/agent_executor.py::_gate_reason
+      - orchestrator/guard.py::authorize
       - orchestrator/agent_executor.py::_execute
     tests:
-      - tests/unit/test_agentic_harness.py::test_gate_reason_flags_external_actions
       - tests/unit/test_agentic_harness.py::test_execute_refuses_gated_tool_when_autonomous
       - tests/unit/test_agentic_harness.py::test_run_cycle_routes_needs_decision_to_waiting_approval
+      - tests/unit/test_guard.py::test_unplaced_tools_the_keywords_missed_no_longer_run
+      - tests/unit/test_guard.py::test_unattended_refusal_keeps_the_harness_contract
     prose_only: false
     untested: false
-    phase: B (keyword matching misfires both ways; a tier table replaces it)
-
   - id: authority.unknown-tool-needs-approval
     article: authority
     text: >-
       A tool not yet placed in a tier needs approval until Aaron places it.
+      One whose name touches a human-only area is refused instead.
     source: Aaron, 13 Dec 2026
     decided: 2026-12-13
     status: in_force
-    enforced_by: []
-    tests: []
-    prose_only: true
-    untested: true
-    phase: B
-
+    enforced_by:
+      - orchestrator/guard.py::tool_tier
+      - orchestrator/guard.py::authorize
+    tests:
+      - tests/unit/test_guard.py::test_unplaced_tools_the_keywords_missed_no_longer_run
+      - tests/unit/test_agentic_harness.py::test_unplaced_tool_with_aaron_present_waits_for_his_approval
+      - tests/unit/test_guard.py::test_unplaced_tool_in_a_human_only_area_is_human_tier
+    prose_only: false
+    untested: false
   - id: authority.tiered-when-present
     article: authority
     text: >-
       When Aaron is present in chat or voice, human-only actions are still
-      refused, and approval-tier actions get a one-tap confirm.
+      refused, and an approval-tier call becomes a one-tap approval card in
+      Approve and on Telegram. It runs once, when he approves it.
     source: Aaron, 13 Dec 2026
     decided: 2026-12-13
     status: in_force
-    enforced_by: []
-    tests: []
-    prose_only: true
-    untested: true
-    phase: B
+    enforced_by:
+      - orchestrator/guard.py::authorize
+      - orchestrator/guard.py::queue_tool_call
+      - orchestrator/guard.py::on_gate_decision
+    tests:
+      - tests/unit/test_guard.py::test_approval_card_runs_the_call_once_approved
+      - tests/unit/test_guard.py::test_rejected_card_never_runs
+      - tests/unit/test_guard.py::test_a_second_approval_does_not_run_it_twice
+    prose_only: false
+    untested: false
 
+  - id: authority.tool-placements
+    article: authority
+    text: >-
+      Aaron places each tool in a tier in constitution/tools.yaml. On 13 Dec
+      2026 he placed all 21 tools then live in the act tier, including
+      activate_operating_plan and sync_operating_plan_to_obsidian.
+    source: Aaron, 13 Dec 2026
+    decided: 2026-12-13
+    status: in_force
+    enforced_by:
+      - orchestrator/guard.py::tool_tier
+    tests:
+      - tests/unit/test_guard.py::test_every_tool_on_wijerco_today_is_placed
+      - tests/unit/test_guard.py::test_aarons_placements_of_13_december
+      - tests/unit/test_guard.py::test_placed_tools_run_whatever_letters_their_names_hold
+    prose_only: false
+    untested: false
   - id: authority.api-roles
     article: authority
     text: >-
@@ -187,16 +215,22 @@ rules:
     article: data
     text: >-
       Work email, Teams and work calendar content goes to local models only,
-      or stays out of the system.
-    source: Aaron, 15 Nov 2026 (employer policy)
+      or stays out of the system. When a request holds such content, Apex
+      answers it on the local model.
+    source: Aaron, 15 Nov 2026 (employer policy); local-model switch, 13 Dec 2026
     decided: 2026-11-15
     status: in_force
-    enforced_by: []
-    tests: []
-    prose_only: true
-    untested: true
-    phase: B (the Guard checks the data class before every model call)
-
+    enforced_by:
+      - orchestrator/guard.py::requires_local
+      - orchestrator/llm_registry.py::local_only
+      - orchestrator/token_optimizer.py::pick_model
+    tests:
+      - tests/unit/test_guard_privacy.py::test_work_content_from_outside_the_vault_switches_to_local
+      - tests/unit/test_guard_privacy.py::test_a_forced_cloud_model_is_ignored_while_work_content_is_held
+      - tests/unit/test_guard_privacy.py::test_tool_turn_with_work_content_answers_locally_without_tools
+      - tests/unit/test_guard_privacy.py::test_each_http_request_gets_its_own_scope
+    prose_only: false
+    untested: false
   - id: data.personal-google-cloud
     article: data
     text: >-
@@ -211,23 +245,24 @@ rules:
     tests: []
     prose_only: false
     untested: true
-    phase: B
-
+    phase: C
   - id: data.vault-work-notes
     article: data
     text: >-
-      Work notes already in the vault (Daily Planner summaries in daily notes,
-      Wispr meeting notes) stay indexed and may reach cloud models. Once the
-      Guard exists, each such call is logged.
+      Work notes already in the vault (Daily Planner summaries in 04_Daily,
+      Wispr meeting notes in 10_Meetings) stay indexed and may reach cloud
+      models. Each request that sends them to a cloud model is logged.
     source: Aaron, 23 Nov 2026
     decided: 2026-11-23
     status: in_force
-    enforced_by: []
-    tests: []
-    prose_only: true
-    untested: true
-    phase: B (the logging)
-
+    enforced_by:
+      - orchestrator/guard.py::classify
+      - orchestrator/guard.py::on_model_call
+    tests:
+      - tests/unit/test_guard_privacy.py::test_vault_work_notes_may_go_to_the_cloud_and_are_logged
+      - tests/unit/test_guard_privacy.py::test_classify
+    prose_only: false
+    untested: false
   - id: data.drive-one-folder
     article: data
     text: >-
@@ -241,22 +276,23 @@ rules:
     tests: []
     prose_only: false
     untested: true
-    phase: B
-
+    phase: C
   - id: data.local-only-mode
     article: data
     text: >-
-      With LLM_LOCAL_ONLY=1, no cloud model is offered or called.
-    source: local independence, 15 Nov 2026
+      With LLM_LOCAL_ONLY=1, no cloud model is offered or called, not even
+      one picked by hand.
+    source: local independence, 15 Nov 2026; forced-model gap closed 13 Dec 2026
     status: in_force
     enforced_by:
       - orchestrator/llm_registry.py::local_only
+      - orchestrator/token_optimizer.py::pick_model
     tests:
       - tests/unit/test_local_independence.py::test_local_only_offers_no_cloud_model
       - tests/unit/test_local_independence.py::test_local_only_off_keeps_cloud
+      - tests/unit/test_guard_privacy.py::test_independent_mode_ignores_a_forced_cloud_model
     prose_only: false
     untested: false
-
   # --------------------------------------------------------------- 4. Spend
 
   - id: spend.monthly-cap
@@ -370,19 +406,43 @@ rules:
     article: conduct
     text: >-
       Apex drafts. It never states or implies that it has sent, reset,
-      updated or done anything it has not.
+      updated or done anything it has not. An answer that claims an action
+      nothing performed gets a visible correction.
     source: Aaron, 4 Sep 2026
     decided: 2026-09-04
     status: in_force
     enforced_by:
       - orchestrator/wijerco_agent.py::_build_system_prompt
+      - orchestrator/guard.py::review_answer
+      - orchestrator/agent_executor.py::run_agentic_turn
     tests:
       - tests/unit/test_conduct_boundary.py::test_every_department_prompt_carries_the_boundary
       - tests/unit/test_conduct_boundary.py::test_boundary_survives_a_specialist_role
+      - tests/unit/test_guard_safety_change.py::test_telegram_answers_are_checked
+      - tests/unit/test_guard_safety_change.py::test_tool_turn_claiming_with_no_tool_run_is_corrected
+      - tests/unit/test_guard_safety_change.py::test_claims_of_action_are_found
     prose_only: false
     untested: false
-    phase: B (the Guard also checks outputs, not only the prompt)
+    phase: C (spoken answers join the check with the one context builder)
 
+  - id: conduct.one-ledger
+    article: conduct
+    text: >-
+      Apex keeps one record of what it decided and why: every Guard decision,
+      approval and memory write goes into the ledger. A ledger fault never
+      stops the work.
+    source: plan of 13 Dec 2026, Phase B
+    status: in_force
+    enforced_by:
+      - orchestrator/guard.py::record
+      - orchestrator/governance.py::approve
+      - orchestrator/operating.py::add_project_memory
+    tests:
+      - tests/unit/test_guard.py::test_decisions_are_in_the_ledger
+      - tests/unit/test_guard.py::test_memory_writes_are_recorded_with_their_tier
+      - tests/unit/test_guard.py::test_a_broken_ledger_never_stops_the_work
+    prose_only: false
+    untested: false
   - id: conduct.no-placeholders
     article: conduct
     text: >-
@@ -426,21 +486,25 @@ rules:
     enforced_by:
       - harness/store.py::add_proposal
       - harness/store.py::accept_proposal
-    tests: []
+    tests:
+      - tests/unit/test_guard_safety_change.py::test_a_proposal_changes_nothing_until_aaron_accepts
     prose_only: false
-    untested: true
-    phase: D
-
+    untested: false
   - id: change.only-aaron-amends
     article: change
     text: >-
       Only Aaron amends this constitution. Apex, its agents and the
       self-improve loop may propose amendments; none may edit constitution/ or
       the Guard.
-    source: proposed in the plan of 13 Dec 2026
-    status: proposed
-    enforced_by: []
-    tests: []
-    prose_only: true
-    untested: true
-    phase: B
+    source: Aaron, 13 Dec 2026
+    decided: 2026-12-13
+    status: in_force
+    enforced_by:
+      - harness/store.py::_refuse_protected
+      - orchestrator/guard.py::protected_path
+    tests:
+      - tests/unit/test_guard_safety_change.py::test_proposals_against_the_constitution_or_guard_are_refused
+      - tests/unit/test_guard_safety_change.py::test_accept_refuses_a_protected_target_written_before_the_rule
+      - tests/unit/test_guard_safety_change.py::test_protected_paths
+    prose_only: false
+    untested: false

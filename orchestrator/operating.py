@@ -310,6 +310,17 @@ def add_project_memory(project: str, content: str, *, source: str = "operator", 
             "INSERT INTO project_memories (memory_id,project,content,source,created_at,meta) VALUES (?,?,?,?,?,?)",
             (memory_id, project, content, source, _now(), json.dumps(meta or {})),
         )
+    try:
+        from . import guard
+
+        kind = (meta or {}).get("kind")
+        tier = "evidence" if kind == CANDIDATE_KIND else "knowledge"
+        guard.record("memory_write", project, tier,
+                     rule="memory.evidence-not-knowledge" if tier == "evidence" else
+                     ("memory.aaron-word" if source == "aaron" else None),
+                     actor=source, detail={"memory_id": memory_id, "kind": kind, "text": content[:200]})
+    except Exception:  # noqa: BLE001 - the ledger never blocks a write
+        pass
     return memory_id
 
 

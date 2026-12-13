@@ -176,6 +176,14 @@ async def rag_node(state: AgentState) -> AgentState:
             if trace:
                 trace.spans[f"agent.{name}"] = {"ms": round(latency_ms, 2), "chunks": len(agent_chunks)}
 
+    # The Guard records what classes of data this request now holds, so work-
+    # only content never reaches a cloud model (constitution rule data.work-local).
+    try:
+        from .guard import note_context
+        note_context(chunks)
+    except Exception:
+        pass
+
     # Deliberate context assembly: dedupe, diversify, recency-weight, compress.
     assembled = assemble(chunks, query=query)
 
