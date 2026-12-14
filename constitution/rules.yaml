@@ -24,7 +24,7 @@
 
 version: 2
 adopted: 2026-12-13
-amended: 2026-12-13   # Phase B: the Guard; Article 7 adopted by Aaron
+amended: 2026-12-14   # Phase C: tests for the last three untested rules
 plan: WijerHQ project doc claude/apex-constitution-plan-2026-12-13.md
 
 rules:
@@ -242,10 +242,11 @@ rules:
     status: in_force
     enforced_by:
       - orchestrator/google_link.py::DATA_CLASS
-    tests: []
+    tests:
+      - tests/unit/test_constitution_phase_c.py::test_google_link_labels_every_item_and_record_personal
+      - tests/unit/test_constitution_phase_c.py::test_personal_google_content_may_use_a_cloud_model
     prose_only: false
-    untested: true
-    phase: C
+    untested: false
   - id: data.vault-work-notes
     article: data
     text: >-
@@ -273,10 +274,11 @@ rules:
     enforced_by:
       - orchestrator/google_drive.py::FOLDER
       - orchestrator/google_drive.py::sync_drive
-    tests: []
+    tests:
+      - tests/unit/test_constitution_phase_c.py::test_drive_sync_defaults_to_the_wijerco_folder
+      - tests/unit/test_constitution_phase_c.py::test_drive_sync_reads_only_inside_the_one_folder
     prose_only: false
-    untested: true
-    phase: C
+    untested: false
   - id: data.local-only-mode
     article: data
     text: >-
@@ -469,10 +471,11 @@ rules:
     status: in_force
     enforced_by:
       - orchestrator/wijerco_agent.py::_build_system_prompt
-    tests: []
+    tests:
+      - tests/unit/test_constitution_phase_c.py::test_writing_style_is_in_every_department_prompt
+      - tests/unit/test_constitution_phase_c.py::test_writing_style_comes_before_the_department_file
     prose_only: false
-    untested: true
-    phase: C (with apex-persona.md)
+    untested: false
 
   # -------------------------------------------------------------- 7. Change
 
