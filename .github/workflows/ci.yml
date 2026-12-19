@@ -53,7 +53,11 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
+      # Full history: on a pull request gitleaks scans base..head, and a
+      # depth-1 checkout has no base commit, so the scan errored out.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

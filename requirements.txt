@@ -13,14 +13,16 @@
 # ---------------------------------------------------------------------------
 # Core orchestration
 # ---------------------------------------------------------------------------
+# langchain, langchain-community and langchain-openai were listed here but are
+# never imported, and langchain 0.2 caps numpy below 2, which kokoro-onnx needs.
+# The floors below are what fastmcp 3.4 requires (19 Dec 2026): the old pins
+# (pydantic 2.7, httpx 0.27, uvicorn 0.30...) could not be installed together
+# with it, so `pip install -r requirements.txt` failed outright.
 langgraph~=0.2.0
-langchain~=0.2.0
-langchain-community~=0.2.0
-langchain-openai~=0.1.0
-fastapi~=0.111.0
-uvicorn[standard]~=0.30.0
-httpx~=0.27.0
-pydantic~=2.7.0
+fastapi~=0.115
+uvicorn[standard]>=0.35
+httpx~=0.28.1
+pydantic>=2.11.7,<3
 
 # ---------------------------------------------------------------------------
 # MCP / Agent servers
@@ -48,7 +50,7 @@ moviepy~=1.0.3
 # Voice: activity detection + speech recognition
 # ---------------------------------------------------------------------------
 numpy>=1.26               # canonical PCM handling (media/audio.py)
-websockets>=12.0          # live mic proxy: /voice/ws -> voice service
+websockets>=15.0.1        # live mic proxy: /voice/ws -> voice service
 vosk~=0.3.45              # offline streaming ASR (models downloaded separately)
 silero-vad~=5.1           # neural VAD backend (needs torch; falls back if absent)
 # Fast frame-level VAD backend. Upstream webrtcvad ships no Windows wheel and
@@ -107,8 +109,8 @@ pywebpush>=2.0
 # ---------------------------------------------------------------------------
 # Multi-LLM providers
 # ---------------------------------------------------------------------------
-anthropic~=0.28.0          # Claude (Haiku, Sonnet, Opus, Fable)
-openai~=1.35.0             # GPT-4o, GPT-4o-mini, o1, plus DeepSeek compat
+anthropic>=0.40,<1         # Claude (Haiku, Sonnet, Opus, Fable)
+openai>=1.55,<2            # GPT-4o, GPT-4o-mini, o1, plus DeepSeek compat
 google-generativeai~=0.7.0 # Gemini 1.5 Flash/Pro, 2.0 Flash
 
 # ---------------------------------------------------------------------------
@@ -120,7 +122,7 @@ rank-bm25~=0.2.2               # BM25 sparse retrieval
 # ---------------------------------------------------------------------------
 # File upload + text extraction
 # ---------------------------------------------------------------------------
-python-multipart~=0.0.9        # FastAPI form/file uploads
+python-multipart>=0.0.26       # FastAPI form/file uploads
 pypdf~=4.2.0                   # PDF text extraction
 python-docx~=1.1.0             # DOCX text extraction and Deliverables rendering
 markdown-it-py>=3.0            # Deliverables: note markdown -> DOCX (was only present via rich)
@@ -129,8 +131,8 @@ python-pptx>=1.0,<2            # Deliverables: slide decks (imported lazily)
 # ---------------------------------------------------------------------------
 # Utilities
 # ---------------------------------------------------------------------------
-python-dotenv~=1.0.0
+python-dotenv>=1.1
 PyYAML>=6.0                    # constitution/rules.yaml (also pulled in by langchain-core)
 tenacity~=8.3.0          # retry logic
-rich~=13.7.0             # pretty CLI output
+rich>=13.9.4             # pretty CLI output
 typer~=0.12.0            # CLI framework
