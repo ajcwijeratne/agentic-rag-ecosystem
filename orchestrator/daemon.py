@@ -78,6 +78,9 @@ PUSH_DUE_HOUR = int(os.getenv("PUSH_DUE_HOUR", "7"))
 # WEEKLY_PUSH_HOUR. A negative hour turns that part off.
 WEEKLY_REPORT_HOUR = int(os.getenv("WEEKLY_REPORT_HOUR", "18"))
 WEEKLY_PUSH_HOUR = int(os.getenv("WEEKLY_PUSH_HOUR", "7"))
+# Task outputs (19 Dec 2026): each Daily Planner task gets its first output
+# drafted into Outputs, one per cycle, from TASK_OUTPUTS_HOUR. Settings live in
+# orchestrator/task_outputs.py; TASK_OUTPUTS_HOUR=-1 turns it off.
 
 # Task types the daemon may execute without a human. `approval` and `manual`
 # always stop at notification. This is the "auto-run internal, gate external"
@@ -614,6 +617,38 @@ async def _maybe_due_push(state: dict[str, Any]) -> None:
     _log_decision("due_push", {"due": len(due)})
 
 
+async def _maybe_task_outputs(state: dict[str, Any]) -> None:
+    """From TASK_OUTPUTS_HOUR: start the output for one waiting Daily Planner
+    task per cycle (orchestrator/task_outputs.py). When the day's batch is
+    done, one Telegram note lists what was drafted."""
+    try:
+        from . import task_outputs
+    except Exception:
+        logger.exception("task outputs unavailable")
+        return
+    if DRY_RUN:
+        return
+    try:
+        level = budget_status().get("level", "ok")
+    except Exception:
+        level = "ok"
+    try:
+        result = await task_outputs.run_once(state, budget_level=level)
+    except Exception as exc:
+        _log_decision("task_output_error", {"error": str(exc)[:300]})
+        return
+    if not result:
+        return
+    save_state(state)
+    if result["action"] == "task_outputs_ready":
+        titles = result.get("titles") or []
+        lines = [f"- {t}" for t in titles[:6]] + ([f"and {len(titles) - 6} more"] if len(titles) > 6 else [])
+        await _notify(f"{len(titles)} task output{'s' if len(titles) != 1 else ''} started",
+                      "Drafts are in Outputs:\n" + "\n".join(lines))
+    _log_decision(result["action"] if result.get("status") != "error" else "task_output_error",
+                  {k: v for k, v in result.items() if k != "action"})
+
+
 async def _maybe_weekly_report(state: dict[str, Any]) -> None:
     """Sunday evening: build the week's report, save it to the vault and send
     it to Telegram. Monday morning: push its headline to the phone. If the
@@ -768,6 +803,7 @@ async def main() -> None:
         await _maybe_mirror_constitution(state)
         await _maybe_google_sync(state)
         await _maybe_due_push(state)
+        await _maybe_task_outputs(state)
         await _maybe_weekly_report(state)
         await _maybe_consolidate(state)
         await _maybe_measure(state)
