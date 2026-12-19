@@ -272,6 +272,7 @@ def record(oid: str, p: Path, fm: dict[str, Any], body: str | None = None) -> di
         "request": fm.get("request") or "",
         "model": fm.get("model") or "",
         "cost_usd": fm.get("cost_usd") or 0.0,
+        "task": fm.get("task") or "",
         "path": vault_rel(p),
         "file": p.name,
         "obsidian_uri": obsidian_uri(p),
@@ -406,6 +407,7 @@ class DraftJob:
     task: asyncio.Task | None = None
     listeners: list[asyncio.Queue] = field(default_factory=list)
     stop_requested: bool = False
+    extra: dict[str, Any] = field(default_factory=dict)   # e.g. the Daily Planner task it came from
 
     @property
     def running(self) -> bool:
@@ -417,6 +419,7 @@ class DraftJob:
             "status": self.status, "created": self.created, "source": self.source,
             "request": self.req.request, "department": self.department,
             "model": self.model, "cost_usd": round(self.cost_usd, 5) if self.cost_usd else "",
+            **{k: v for k, v in self.extra.items() if k not in _RESERVED_FM},
         }
 
     def save(self) -> Path:
@@ -523,6 +526,9 @@ def tidy(text: str) -> str:
     return "\n".join(lines).replace(" — ", ", ").replace("—", ", ").strip() + "\n"
 
 
+_RESERVED_FM = {"title", "type", "kind", "status", "created", "source", "request", "department",
+                "model", "cost_usd", "updated", "words"}
+
 _JOBS: dict[str, DraftJob] = {}
 _JOB_TTL_S = 900
 
@@ -538,14 +544,15 @@ def running_count() -> int:
     return sum(1 for j in _JOBS.values() if j.running)
 
 
-def start(req: DocRequest, source: str = "chat", session_id: str = "") -> DraftJob:
+def start(req: DocRequest, source: str = "chat", session_id: str = "",
+          extra: dict[str, Any] | None = None) -> DraftJob:
     """Create the note and start drafting into it in the background."""
     _prune()
     if running_count() >= OUTPUTS_MAX_RUNNING:
         raise HTTPException(status_code=429, detail="Already drafting; wait for one to finish or stop it.")
     oid = new_id(req.title)
     job = DraftJob(id=oid, req=req, source=source, session_id=session_id,
-                   created=datetime.now().isoformat(timespec="seconds"))
+                   created=datetime.now().isoformat(timespec="seconds"), extra=dict(extra or {}))
     _JOBS[oid] = job
     job.save()                                   # the file exists before the first token
     job.task = asyncio.create_task(job.run())
