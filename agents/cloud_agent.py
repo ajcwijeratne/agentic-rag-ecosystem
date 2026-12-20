@@ -202,7 +202,7 @@ def retrieve(query: str, top_k: int = 5, provider: Literal["gcs", "s3", "all"] =
 
 from fastapi import Depends
 from fastapi.middleware.cors import CORSMiddleware
-from common.security import require_api_key, cors_kwargs, bind_host
+from common.security import require_api_key, cors_kwargs, bind_host, ApiKeyAuthMiddleware
 rest_app = FastAPI(title="Cloud Engine Agent REST Bridge", dependencies=[Depends(require_api_key)])
 rest_app.add_middleware(CORSMiddleware, **cors_kwargs())
 
@@ -245,7 +245,7 @@ def _mcp_asgi(m):
 
 _mcp_app = _mcp_asgi(mcp)
 if _mcp_app is not None:
-    rest_app.mount("/mcp", _mcp_app)
+    rest_app.mount("/mcp", ApiKeyAuthMiddleware(_mcp_app))
 else:
     print("[cloud-agent] MCP ASGI app unavailable in this FastMCP version; REST endpoint still active.")
 

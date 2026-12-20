@@ -282,6 +282,33 @@ VOICE_CONSOLE: dict = {
 
 _CONSOLE_FILLER = re.compile(r"^(?:(?:hey|ok|okay)\s+)?(?:apex\s+)?|\s+(?:please|now|apex)$")
 
+# Spoken remember and forget commands (Article 5: memory.aaron-word)
+_REMEMBER_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay)\s+)?(?:apex[,:]?\s+)?remember(?:\s+that\b|\s*:|\s+)\s*(?P<fact>\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_FORGET_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay)\s+)?(?:apex[,:]?\s+)?forget(?:\s+that\b|\s*:|\s+about\b|\s+)\s*(?P<fact>\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def delete_spoken_memory(query: str, project: str | None = None) -> int:
+    """Delete matching project memories for spoken forget commands."""
+    from . import operating
+    clauses = ["content LIKE ?"]
+    params = [f"%{query}%"]
+    if project:
+        clauses.append("project = ?")
+        params.append(project)
+    where = " AND ".join(clauses)
+    try:
+        with operating._db() as conn:
+            cur = conn.execute(f"DELETE FROM project_memories WHERE {where}", params)
+            return cur.rowcount
+    except Exception:
+        return 0
+
 
 def _console_norm(text: str) -> str:
     t = re.sub(r"[^a-z ]+", " ", (text or "").lower().replace("-", " "))
@@ -336,6 +363,15 @@ def interpret(text: str) -> Command | None:
     if not text or not text.strip():
         return None
     clean = text.strip()
+
+    # Spoken remember / forget commands: Aaron's word becomes knowledge or is removed
+    rem_match = _REMEMBER_RE.match(clean)
+    if rem_match:
+        return Command(kind="remember", target=rem_match.group("fact").strip())
+
+    forget_match = _FORGET_RE.match(clean)
+    if forget_match:
+        return Command(kind="forget", target=forget_match.group("fact").strip())
 
     verb = match_voice_console(clean)
     if verb:
@@ -415,6 +451,46 @@ def _page_label(page: str) -> str:
 
 async def execute(cmd: Command) -> dict:
     """Run a command and return an answer payload shaped like the others."""
+    if cmd.kind == "remember":
+        from . import operating, guard
+        fact = cmd.target
+        memory_id = operating.add_project_memory(
+            "general", fact, source="aaron",
+            meta={"kind": "stated", "channel": "voice", "origin": "voice"},
+        )
+        semantic = False
+        try:
+            from memory.memory_store import store
+            await store.add("general", fact, source="aaron")
+            semantic = True
+        except Exception:
+            pass
+        guard.record("memory_write", "general", "knowledge", rule="memory.aaron-word",
+                     route="voice", actor="aaron", detail={"text": fact, "memory_id": memory_id})
+        return {
+            "answer": f"Remembered: {fact}",
+            "route": "voice",
+            "model": "",
+            "cost_usd": 0.0,
+            "ui": {"remember": fact, "tier": "knowledge", "memory_id": memory_id, "semantic": semantic},
+        }
+
+    if cmd.kind == "forget":
+        from . import guard
+        query = cmd.target
+        deleted = delete_spoken_memory(query)
+        guard.record("memory_forget", "general", "deleted" if deleted > 0 else "not_found",
+                     rule="memory.aaron-word", route="voice", actor="aaron",
+                     detail={"query": query, "deleted": deleted})
+        spoken = f"Forgotten: {query}." if deleted > 0 else f"I had no memory of {query} to forget."
+        return {
+            "answer": spoken,
+            "route": "voice",
+            "model": "",
+            "cost_usd": 0.0,
+            "ui": {"forget": query, "deleted": deleted},
+        }
+
     if cmd.kind == "voice":
         _phrases, settings, say = VOICE_CONSOLE[cmd.target]
         return {

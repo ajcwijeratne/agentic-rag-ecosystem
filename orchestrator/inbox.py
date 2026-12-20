@@ -32,15 +32,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
 import time
+import uuid
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from common.rbac import require_role, role_for_request
 from . import operating
 from . import governance
 from . import outcomes
@@ -239,14 +243,20 @@ def _handle_start_plan(msg: InboxMessage) -> dict[str, Any]:
     return {"kind": "start_plan", **result}
 
 
-async def _handle_remember(msg: InboxMessage) -> dict[str, Any]:
+async def _handle_remember(msg: InboxMessage, request: Request | None = None) -> dict[str, Any]:
     m = _REMEMBER_RE.match(msg.text.strip())
     if not m:
         raise HTTPException(status_code=400, detail="remember command not understood")
     fact = m.group("fact").strip()
     project = msg.project or "general"
 
-    if msg.channel in AARON_CHANNELS:
+    # Aaron-tier authority requires authenticated operator/admin identity if request is supplied
+    is_trusted_caller = True
+    if request is not None:
+        role = role_for_request(request)
+        is_trusted_caller = role in ("operator", "admin")
+
+    if msg.channel in AARON_CHANNELS and is_trusted_caller:
         memory_id = operating.add_project_memory(
             project, fact, source="aaron",
             meta={"kind": "stated", "channel": msg.channel, "sender": msg.sender},
@@ -277,10 +287,10 @@ async def _handle_remember(msg: InboxMessage) -> dict[str, Any]:
 
 
 @router.post("/inbox")
-async def inbox(msg: InboxMessage) -> dict[str, Any]:
+async def inbox(msg: InboxMessage, request: Request) -> dict[str, Any]:
     kind = classify_inbox(msg.text, msg.mode)
     if kind == "remember":
-        return await _handle_remember(msg)
+        return await _handle_remember(msg, request=request)
     if kind == "approval":
         return _handle_approval(msg)
     if kind == "approval_help":
@@ -304,13 +314,13 @@ class DaemonAction(BaseModel):
     actor: str = "operator"
 
 
-@router.post("/operating/daemon/pause")
+@router.post("/operating/daemon/pause", dependencies=[Depends(require_role("operator"))])
 def daemon_pause(body: DaemonAction | None = None) -> dict[str, Any]:
     state = daemon_ctl.pause(actor=(body.actor if body else "operator"))
     return {"paused": True, "state": state}
 
 
-@router.post("/operating/daemon/resume")
+@router.post("/operating/daemon/resume", dependencies=[Depends(require_role("operator"))])
 def daemon_resume(body: DaemonAction | None = None) -> dict[str, Any]:
     state = daemon_ctl.resume(actor=(body.actor if body else "operator"))
     return {"paused": False, "state": state}
@@ -371,6 +381,44 @@ def outcomes_record(body: OutcomeReport) -> dict[str, Any]:
 # Tokens expire after APPROVAL_LINK_TTL_HOURS (default 24) and links are only
 # rendered into notifications when PUBLIC_BASE_URL is set.
 
+_CONSUMED_JTIS: set[str] = set()
+
+
+def is_token_consumed(jti: str) -> bool:
+    if jti in _CONSUMED_JTIS:
+        return True
+    try:
+        with governance._db() as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS consumed_approval_tokens (
+                    jti TEXT PRIMARY KEY,
+                    consumed_at REAL
+                )
+            """)
+            row = conn.execute("SELECT 1 FROM consumed_approval_tokens WHERE jti = ?", (jti,)).fetchone()
+            if row:
+                _CONSUMED_JTIS.add(jti)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def mark_token_consumed(jti: str) -> None:
+    _CONSUMED_JTIS.add(jti)
+    try:
+        with governance._db() as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS consumed_approval_tokens (
+                    jti TEXT PRIMARY KEY,
+                    consumed_at REAL
+                )
+            """)
+            conn.execute("INSERT OR IGNORE INTO consumed_approval_tokens (jti, consumed_at) VALUES (?, ?)", (jti, time.time()))
+    except Exception:
+        pass
+
+
 def _link_secret() -> str:
     return (os.getenv("APPROVAL_LINK_SECRET")
             or os.getenv("ADMIN_API_KEY")
@@ -383,20 +431,23 @@ def _sign(payload: bytes, secret: str) -> str:
 
 
 def make_approval_token(verb: str, gate: str, target_id: str,
-                        ttl_hours: float | None = None) -> str | None:
+                        ttl_hours: float | None = None,
+                        jti: str | None = None) -> str | None:
     secret = _link_secret()
     if not secret:
         return None
     ttl = ttl_hours if ttl_hours is not None else float(os.getenv("APPROVAL_LINK_TTL_HOURS", "24"))
+    token_jti = jti or str(uuid.uuid4())
     body = json.dumps({
         "v": verb, "g": gate, "t": target_id,
         "exp": time.time() + ttl * 3600,
+        "jti": token_jti,
     }, separators=(",", ":")).encode()
     payload = base64.urlsafe_b64encode(body).decode().rstrip("=")
     return f"{payload}.{_sign(body, secret)}"
 
 
-def verify_approval_token(token: str) -> dict[str, Any]:
+def verify_approval_token(token: str, check_consumed: bool = True) -> dict[str, Any]:
     secret = _link_secret()
     if not secret:
         raise HTTPException(status_code=503, detail="approval links are not configured")
@@ -410,6 +461,10 @@ def verify_approval_token(token: str) -> dict[str, Any]:
     data = json.loads(body)
     if time.time() > float(data.get("exp", 0)):
         raise HTTPException(status_code=410, detail="link expired")
+    jti = data.get("jti") or hashlib.sha256(token.encode()).hexdigest()
+    data["jti"] = jti
+    if check_consumed and is_token_consumed(jti):
+        raise HTTPException(status_code=409, detail="token already consumed")
     return data
 
 
@@ -426,12 +481,76 @@ def approval_links(gate: str, target_id: str) -> dict[str, str]:
     return out
 
 
-@router.get("/governance/approve-link")
-def approve_link(token: str) -> dict[str, Any]:
-    data = verify_approval_token(token)
+@router.get("/governance/approve-link", response_class=HTMLResponse)
+def approve_link(token: str) -> HTMLResponse:
+    """Safe two-step flow: GET validates token without state mutation, returning confirmation form."""
+    data = verify_approval_token(token, check_consumed=True)
+    gate = data["g"]
+    verb = data["v"]
+    target_id = data["t"]
+    escaped_token = html.escape(token)
+    escaped_gate = html.escape(gate)
+    escaped_verb = html.escape(verb.capitalize())
+    escaped_target = html.escape(target_id)
+
+    html_content = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Confirm Governance Decision</title>
+    <style>
+        body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
+        .card {{ background: #1e293b; border: 1px solid #334155; padding: 2rem; border-radius: 8px; max-width: 480px; width: 100%; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.5); }}
+        h2 {{ margin-top: 0; color: #38bdf8; }}
+        p {{ line-height: 1.5; color: #cbd5e1; }}
+        .btn {{ background: #2563eb; color: #fff; border: none; padding: 0.75rem 1.5rem; font-size: 1rem; border-radius: 6px; cursor: pointer; font-weight: 600; width: 100%; }}
+        .btn:hover {{ background: #1d4ed8; }}
+        .btn-reject {{ background: #dc2626; }}
+        .btn-reject:hover {{ background: #b91c1c; }}
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h2>Confirm Decision</h2>
+        <p><strong>Action:</strong> {escaped_verb}</p>
+        <p><strong>Gate:</strong> {escaped_gate}</p>
+        <p><strong>Target ID:</strong> {escaped_target}</p>
+        <form method="POST" action="/governance/approve-link">
+            <input type="hidden" name="token" value="{escaped_token}">
+            <button type="submit" class="btn {'btn-reject' if verb == 'reject' else ''}">Confirm {escaped_verb}</button>
+        </form>
+    </div>
+</body>
+</html>"""
+    return HTMLResponse(content=html_content)
+
+
+@router.post("/governance/approve-link")
+async def approve_link_post(
+    request: Request,
+    token: str | None = Form(None),
+) -> Any:
+    """Validate single-use token, mark consumed, and apply governance decision."""
+    actual_token = token
+    if not actual_token:
+        actual_token = request.query_params.get("token")
+    if not actual_token:
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                actual_token = body.get("token")
+        except Exception:
+            pass
+    if not actual_token:
+        raise HTTPException(status_code=400, detail="missing token")
+
+    data = verify_approval_token(actual_token, check_consumed=True)
+    jti = data["jti"]
     gate = data["g"]
     if gate not in governance.GATES:
         raise HTTPException(status_code=400, detail="unknown gate")
+
+    mark_token_consumed(jti)
     record = governance.approve(
         gate,
         data["t"],
@@ -439,5 +558,24 @@ def approve_link(token: str) -> dict[str, Any]:
         note="one-click link",
         status="approved" if data["v"] == "approve" else "rejected",
     )
-    return {"kind": "approval", "status": record.get("status"),
-            "gate": gate, "target_id": data["t"], "actor": "email-link"}
+    result = {
+        "kind": "approval",
+        "status": record.get("status"),
+        "gate": gate,
+        "target_id": data["t"],
+        "actor": "email-link",
+    }
+    accept = request.headers.get("accept", "")
+    if "text/html" in accept and "application/json" not in accept:
+        escaped_status = html.escape(str(record.get("status")))
+        return HTMLResponse(f"""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Decision Applied</title>
+<style>
+body {{ font-family: -apple-system, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
+.card {{ background: #1e293b; border: 1px solid #334155; padding: 2rem; border-radius: 8px; text-align: center; }}
+h2 {{ color: #4ade80; }}
+</style>
+</head>
+<body><div class="card"><h2>Decision Applied: {escaped_status}</h2><p>Gate {html.escape(gate)} for {html.escape(data['t'])} has been updated.</p></div></body></html>""")
+    return result

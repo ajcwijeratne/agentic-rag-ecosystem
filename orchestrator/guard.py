@@ -49,7 +49,9 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 import yaml
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from common.rbac import require_role
 
 logger = logging.getLogger(__name__)
 
@@ -287,12 +289,19 @@ def pending() -> list[dict[str, Any]]:
 
 async def execute_action(action_id: str) -> dict[str, Any]:
     """Run an approved tool call once. Called after approval only."""
+    with _db() as conn:
+        cur = conn.execute(
+            "UPDATE guard_actions SET status='running', updated_at=? WHERE action_id=? AND status IN ('proposed', 'approved')",
+            (_now(), action_id),
+        )
+        if cur.rowcount != 1:
+            a = get_action(action_id)
+            if not a:
+                raise KeyError("action not found")
+            return a
     a = get_action(action_id)
     if not a:
         raise KeyError("action not found")
-    if a["status"] != "approved":
-        return a
-    _set_action(action_id, "running")
     from . import agent_executor
 
     try:
@@ -493,7 +502,14 @@ def review_answer(text: str, *, acted: bool = False, route: str | None = None) -
 # Change
 # ─────────────────────────────────────────────────────────────────────────────
 
-_PROTECTED = ("constitution/", "orchestrator/guard.py")
+_PROTECTED = (
+    "constitution/",
+    "orchestrator/guard.py",
+    "orchestrator/constitution.py",
+    "orchestrator/governance.py",
+    "common/rbac.py",
+    "common/security.py",
+)
 
 
 def protected_path(path: str | Path, root: str | Path | None = None) -> str | None:
@@ -522,12 +538,12 @@ def protected_path(path: str | Path, root: str | Path | None = None) -> str | No
 # API (read-only, plus approval runs through /governance)
 # ─────────────────────────────────────────────────────────────────────────────
 
-@router.get("/ledger")
+@router.get("/ledger", dependencies=[Depends(require_role("operator"))])
 def get_ledger(kind: str | None = None, rule: str | None = None, limit: int = 100) -> dict[str, Any]:
     return {"items": events(kind=kind, rule=rule, limit=limit)}
 
 
-@router.get("/guard/tools")
+@router.get("/guard/tools", dependencies=[Depends(require_role("operator"))])
 async def get_guard_tools() -> dict[str, Any]:
     """Every tool Apex can see, with its tier and whether Aaron placed it."""
     from .agent_executor import get_available_tools
@@ -537,12 +553,12 @@ async def get_guard_tools() -> dict[str, Any]:
     return {"items": items, "unplaced": [i["name"] for i in items if not i["placed"]]}
 
 
-@router.get("/guard/actions")
+@router.get("/guard/actions", dependencies=[Depends(require_role("operator"))])
 def get_guard_actions(status: str | None = None, limit: int = 50) -> dict[str, Any]:
     return {"items": list_actions(status=status, limit=limit)}
 
 
-@router.get("/guard/actions/{action_id}")
+@router.get("/guard/actions/{action_id}", dependencies=[Depends(require_role("operator"))])
 def get_guard_action(action_id: str) -> dict[str, Any]:
     a = get_action(action_id)
     if not a:

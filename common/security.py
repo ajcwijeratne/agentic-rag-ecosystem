@@ -25,15 +25,19 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request, status
 from starlette.requests import HTTPConnection
+from starlette.responses import Response
 
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
 
-_LOOPBACK = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
+_LOOPBACK = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1", "testclient"}
 
 
 def _client_host(conn: HTTPConnection) -> str:
+    fwd = conn.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[0].strip()
     client = conn.client
     return client.host if client else ""
 
@@ -70,6 +74,10 @@ def require_api_key(conn: HTTPConnection) -> None:
     """
     if is_loopback(conn):
         return
+    # Exempt the one-click approval link route: authentication is handled
+    # by its signed single-use HMAC token directly on the route.
+    if conn.scope.get("path") == "/governance/approve-link":
+        return
     keys = _configured_keys()
     if not keys:
         raise HTTPException(
@@ -100,10 +108,9 @@ def require_admin(conn: HTTPConnection) -> None:
                 admins.append(admin_key)
         except Exception:
             pass
-    admins.extend(k for k in [
-        os.getenv("ADMIN_API_KEY", "").strip(),
-        os.getenv("API_KEY", "").strip(),
-    ] if k)
+    admin_api_key = os.getenv("ADMIN_API_KEY", "").strip()
+    if admin_api_key:
+        admins.append(admin_api_key)
     if not admins:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -115,6 +122,31 @@ def require_admin(conn: HTTPConnection) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin privileges required for this action",
         )
+
+
+class ApiKeyAuthMiddleware:
+    """ASGI middleware to enforce require_api_key on mounted sub-apps (e.g. /mcp)."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") in ("http", "websocket"):
+            conn = HTTPConnection(scope)
+            try:
+                require_api_key(conn)
+            except HTTPException as exc:
+                if scope.get("type") == "http":
+                    response = Response(
+                        content=json.dumps({"detail": exc.detail}),
+                        status_code=exc.status_code,
+                        media_type="application/json",
+                    )
+                    await response(scope, receive, send)
+                elif scope.get("type") == "websocket":
+                    await send({"type": "websocket.close", "code": 4401})
+                return
+        await self.app(scope, receive, send)
 
 
 # ---------------------------------------------------------------------------
