@@ -47,6 +47,12 @@ task_key.
 
   POST /task-outputs/find    {task}            -> its output, or null
   POST /task-outputs/start   {task, again?}    -> start its draft (or return the existing one)
+  POST /task-outputs/new     {text, web?}      -> add a task to today's note and start it now
+
+A new task typed into the Today screen's "Do it" box (20 Dec 2026, Aaron:
+"find me Christmas presents") is appended to today's Daily Planner note by the
+same code as Capture, tagged #concierge so it is done with web search, and
+started at once. The daemon sees it already started and leaves it.
 
 Settings (env):
   TASK_OUTPUTS_HOUR       local hour to start; -1 turns the feature off (default 7)
@@ -65,7 +71,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from common.security import require_admin
@@ -433,3 +439,40 @@ async def task_outputs_web_check(q: str = "weather Melbourne today") -> dict:
     return {"ok": bool(got.get("results")), "backend": got.get("backend", ""),
             "results": len(got.get("results") or []), "error": got.get("error", ""),
             "first": (got.get("results") or [{}])[0].get("title", "")}
+
+
+class NewTaskIn(BaseModel):
+    text: str = Field(..., min_length=2, max_length=300)
+    web: bool = True                  # do it with web search (#concierge)
+
+
+_CONCIERGE_TAG = re.compile(r"#(?:concierge|life)\b", re.I)
+
+
+@router.post("/task-outputs/new", dependencies=[Depends(require_admin)])
+async def task_outputs_new(body: NewTaskIn) -> dict:
+    """Add a task to today's Daily Planner note and start its output now."""
+    from . import dashboard as dash
+
+    text = " ".join(body.text.split())
+    if body.web and not _CONCIERGE_TAG.search(text):
+        text += " #concierge"
+    got = await dash.productivity_capture(dash.CaptureIn(text=text, type="task"))
+    if not got.get("ok"):
+        raise HTTPException(status_code=503, detail=got.get("error") or "Could not add the task.")
+    line = f"- [ ] {dash._parse_capture(text)}"
+    root = dash._vault_root()
+    today = date.today()
+    note = root / dash.DAILY_FOLDER / str(today.year) / today.strftime("%m-%B") / f"{today.strftime('%Y-%m-%d-%A')}.md"
+    rel = note.relative_to(root).as_posix()
+    # The Today feed's own record of the task, so the daemon's key matches.
+    feed = await asyncio.to_thread(dash._today_vault, today)
+    task = next((t for t in feed.get("tasks") or []
+                 if t.get("path") == rel and (t.get("raw") or "").strip() == line.strip()), None)
+    if task is None:                     # e.g. given a later due date: not in today's feed
+        task = {"text": dash._clean_task(line[6:]) or body.text.strip(), "source": "planner",
+                "path": rel, "src": note.stem, "raw": line}
+    task = {**task, "source": task.get("source") or "planner"}
+    job = start(task, source="today")
+    return {"key": task_key(task), "started": True, "task": {k: task.get(k) for k in ("text", "path", "raw")},
+            "output": job.start_event()}

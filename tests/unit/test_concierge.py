@@ -257,3 +257,43 @@ def test_tool_loop_can_be_limited_to_named_tools(monkeypatch):
     asyncio.run(go())
     assert seen["tools"] == ["web_search", "fetch_page"]
     assert "Content Studio" not in seen["system"] and seen["autonomous"] and seen["cost"] == "concierge"
+
+
+# ------------------------------------------------------------ "Do it" box on Today
+
+def test_do_it_box_adds_the_task_to_today_and_starts_it(vault, monkeypatch):
+    calls = _loop(monkeypatch)
+    monkeypatch.setattr("orchestrator.dashboard.backup_file", lambda p: None)
+    monkeypatch.setattr("orchestrator.dashboard.audit_log", lambda *a, **k: None)
+
+    async def go():
+        got = await task_outputs.task_outputs_new(task_outputs.NewTaskIn(text="Find me Christmas presents"))
+        job = outputs._JOBS[got["output"]["id"]]
+        await job.task
+        return got, job
+
+    got, job = asyncio.run(go())
+    today = date.today()
+    note = (vault / "04_Daily" / str(today.year) / today.strftime("%m-%B")
+            / f"{today.strftime('%Y-%m-%d-%A')}.md").read_text(encoding="utf-8")
+    assert "- [ ] Find me Christmas presents #concierge" in note
+    assert job.status == "draft" and job.playbook == "gift"       # plural matches the gift playbook
+    assert calls and "Find me Christmas presents" in calls[0]["request"]
+    assert got["task"]["text"] == "Find me Christmas presents"
+    # Already started, so the 7 am run does not draft it again.
+    assert task_outputs.task_key({**got["task"], "source": "planner"}) in task_outputs.output_index()
+
+
+def test_do_it_box_without_web_is_a_plain_draft(vault, monkeypatch):
+    seen: list[str] = []
+    _plain_model(monkeypatch, seen)
+    monkeypatch.setattr("orchestrator.dashboard.backup_file", lambda p: None)
+    monkeypatch.setattr("orchestrator.dashboard.audit_log", lambda *a, **k: None)
+
+    async def go():
+        got = await task_outputs.task_outputs_new(task_outputs.NewTaskIn(text="Write up the pilot notes", web=False))
+        await outputs._JOBS[got["output"]["id"]].task
+        return got
+
+    asyncio.run(go())
+    assert any("Write up the pilot notes" in s for s in seen)
