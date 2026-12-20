@@ -1,389 +1,158 @@
 # Agentic RAG Ecosystem
 
-The versioned WijerCo workforce is in [`workforce/`](workforce/README.md): one orchestrator, 12 departments, 62 specialists and 118 generated role/capability skills. The implementation and institutional-readiness roadmap is in [`docs/ai-led-higher-education-institution-roadmap.md`](docs/ai-led-higher-education-institution-roadmap.md).
+The versioned WijerCo workforce is in [`workforce/`](workforce/README.md): one orchestrator, 12 departments, 62 specialists, and 118 generated role/capability skills. Institutional-readiness and operating roadmaps are in [`docs/`](docs/).
 
-A fully autonomous agentic Retrieval-Augmented Generation system. A LangGraph orchestrator routes queries through a network of FastMCP sub-agents, retrieves context from local notes, live web search, and cloud storage, then synthesises answers using either a local Ollama model or DeepSeek-R1.
-
----
-
-## Architecture
-
-```
-User Query
-    │
-    ▼
-FastAPI /query (port 8000)
-    │
-    ▼
-LangGraph Orchestrator
-    ├── Route Node       → Pydantic router: local (Ollama) vs cloud (DeepSeek-R1)
-    ├── RAG Node         → Calls all three FastMCP sub-agents in parallel
-    │     ├── Local Data Agent  (port 8001) — Obsidian vault → Qdrant
-    │     ├── Search Agent      (port 8002) — SearXNG / Tavily
-    │     └── Cloud Agent       (port 8003) — GCS / S3
-    ├── LLM Node         → Generates answer with retrieved context
-    └── Synthesise Node  → Builds structured JSON output
-            │
-            ▼
-    Apprise Notifier (port 8004) → Telegram · Email · Desktop
-
-n8n (port 5678) — cron triggers → /webhook on orchestrator
-```
+A fully autonomous, product-grade agentic Retrieval-Augmented Generation ecosystem operating on Windows (`wijerco` mini-PC production node + `wijwork` workstation). A FastAPI orchestrator coordinates a 62-agent workforce, hybrid RAG (Qdrant vector search + BM25 keyword search + ONNX/Cross-Encoder reranking + incremental indexing), multi-provider LLM routing with strict local-only independence (`LLM_LOCAL_ONLY=1`, `OLLAMA_NATIVE=1`), constitutional governance & Guard ledger (`constitution/`, `GET /ledger`), Google Workspace sync, always-on operating daemon, and an offline 5-job Command Centre Progressive Web App (PWA).
 
 ---
 
-## Quick Start
+## Architecture (Dec 2026)
 
-### Prerequisites
-
-- Python 3.11+
-- Docker + Docker Compose
-- `ffmpeg` (for video pipeline): `brew install ffmpeg` / `choco install ffmpeg`
-
-### 1. Clone and bootstrap
-
-```bash
-git clone <your-repo>
-cd agentic-rag-ecosystem
-bash scripts/setup.sh
+```
+                       ┌────────────────────────────────────────────────────────┐
+                       │               Command Centre PWA (Port 8000)          │
+                       │   Offline esbuild React bundle · 5 Jobs · Radial Voice │
+                       └───────────────────────────┬────────────────────────────┘
+                                                   │ HTTP / SSE / WS (/voice/ws)
+                                                   ▼
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                   FASTAPI ORCHESTRATOR (Port 8000)                                     │
+│                                                                                                        │
+│  ┌───────────────────────┐   ┌───────────────────────────┐   ┌──────────────────────────────────────┐  │
+│  │  Constitution & Guard │   │    Multi-Provider LLM     │   │          Operating Daemon            │  │
+│  │  - 3 Tiers (Act/Appr/ │   │  - Registry & Policy      │   │  - 60s autonomous task cycle         │  │
+│  │    Human)             │   │  - Fallback Chain         │   │  - Budget breaker ($50/mo cap)       │  │
+│  │  - Privacy Scopes     │   │  - Local-Only Mode        │   │  - Nightly memory consolidation      │  │
+│  │  - Claim-Action Check │   │  - Anthropic / OpenAI /   │   │  - Google Sync (Cal/Mail/Drive)      │  │
+│  │  - Ledger (ledger.db) │   │    Google / DeepSeek /    │   │  - Weekly report generation          │  │
+│  │  - /ledger, /guard/*  │   │    Native Ollama (11434)  │   │  - Gated action triggers             │  │
+│  └───────────────────────┘   └───────────────────────────┘   └──────────────────────────────────────┘  │
+│                                            │                                                           │
+│  ┌─────────────────────────────────────────┴─────────────────────────────────────────────────────────┐  │
+│  │                                  LangGraph Hybrid RAG Pipeline                                    │  │
+│  │  Dense Qdrant Vector (6333) + Lexical BM25 + Reciprocal Rank Fusion + ONNX Cross-Encoder Reranker  │  │
+│  └─────────────────────────────────────────┬─────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────┼───────────────────────────────────────────────────────────┘
+                                             │
+               ┌─────────────────────────────┼─────────────────────────────┐
+               ▼                             ▼                             ▼
+   ┌───────────────────────┐   ┌───────────────────────────┐   ┌───────────────────────────┐
+   │ FastMCP Sub-Agents    │   │ Specialized Media & Voice │   │ Storage & Ingestion       │
+   │ - Local Data (8001)   │   │ - Voice Service (8009)    │   │ - Obsidian Vault Sync     │
+   │ - Search Agent (8002) │   │   (VAD + Whisper + VOSK)  │   │   (Syncthing two-way)     │
+   │ - Cloud Agent (8003)  │   │ - Kokoro TTS / ElevenLabs │   │ - Incremental Indexer     │
+   │ - Notifier (8004)     │   │ - Media Pipeline (8008)   │   │   (8005, delta hashing)   │
+   │ - SearXNG Web (8080)  │   │ - Screen Awareness        │   │ - Qdrant Vector DB (6333) │
+   └───────────────────────┘   └───────────────────────────┘   └───────────────────────────┘
 ```
 
-This will:
-- Create a Python virtual environment and install dependencies
-- Copy `.env.example` → `.env`
-- Start the Docker stack (Qdrant, Ollama, n8n, SearXNG)
-- Pull `llama3` and `nomic-embed-text` into Ollama
+---
 
-### 2. Configure `.env`
+## Core Capabilities
 
-Edit `.env` with your:
-- `OBSIDIAN_VAULT_PATH` — path to your Obsidian vault
-- `DEEPSEEK_API_KEY` — from [platform.deepseek.com](https://platform.deepseek.com)
-- `APPRISE_TELEGRAM_TOKEN` + `APPRISE_TELEGRAM_CHAT_ID` — from [@BotFather](https://t.me/BotFather)
-- Email SMTP credentials (optional)
+### 1. Hybrid RAG & Incremental Indexing
+- **Dense & Lexical Fusion**: Parallel retrieval combining dense semantic embeddings (`nomic-embed-text` via Qdrant) and in-memory BM25 lexical search across collections (`obsidian_vault`, `wijerco_knowledge`, `uploaded_docs`), fused via Reciprocal Rank Fusion (RRF).
+- **Two-Stage Reranking**: Candidate passages are reranked using an in-process Cross-Encoder / ONNX model (`cross-encoder/ms-marco-MiniLM-L-6-v2`) without requiring external PyTorch overhead.
+- **Incremental Indexer (`rag/indexer.py`)**: Uses file mtime and SHA-256 chunk delta hashing to embed only new or modified sections in batches. Tracks lifecycle deltas (`chunks_embedded`, `chunks_unchanged`, `chunks_removed`), skips archive directories, and supports automated scheduled runs.
+- **Unified Provenance Schema (`rag/schema.py`)**: Every chunk preserves `chunk_id`, `file`, `section`, `collection`, `modified_at`, `score`, and `retrieval_mode` (dense, bm25, rrf, rerank) through context assembly to final citations (`[1]`, `[2]`).
 
-### 3. Index your vault
+### 2. Multi-Provider LLM Architecture & Local Independence
+- **LLM Registry (`orchestrator/llm_registry.py`)**: Unified model catalog spanning Anthropic (Claude 3.5 Sonnet / 3 Opus / Haiku), OpenAI (GPT-4o, o1, o3-mini), Google (Gemini 2.5/3.7 Flash, Pro), DeepSeek (R1, V3), and local Ollama models.
+- **Job-Based Model Policy (`orchestrator/model_policy.py`)**: Automatically matches tasks to cost/capability tiers—fast budget models for drafting and production stages, premium models for client deliverables and quality review.
+- **Local-Only Mode (`LLM_LOCAL_ONLY=1`)**: When enabled, the model router and fallback chain completely isolate the ecosystem from cloud APIs. Prompts, documents, and tool turns stay strictly local, routing to Ollama.
+- **Native Windows Ollama (`OLLAMA_NATIVE=1`)**: Supports running Ollama directly as a Windows host process (`deploy/wijerco-native-ollama.ps1`), eliminating Docker desktop WSL2 memory constraints on 16 GB machines.
+- **Spend Circuit Breaker (`orchestrator/cost_tracker.py`)**: Enforces `spend.monthly-cap` (hard US$50/month ceiling). Automatically issues early warnings at 80% and blocks paid cloud dispatches at 100%, falling back to local models.
 
-```bash
-source .venv/bin/activate
-bash scripts/index_vault.sh
-```
+### 3. Constitutional Governance & The Guard
+- **The Constitution (`constitution/CONSTITUTION.md`, `rules.yaml`, `tools.yaml`)**: Adopted December 2026. Codifies 7 Articles: Identity, Authority, Data, Spend, Memory, Conduct, and Change. Every single rule is verified by automated unit tests in `tests/unit/test_constitution.py`.
+- **The Guard (`orchestrator/guard.py`)**: In-process policy enforcer acting as an immutable gatekeeper:
+  - **3 Authority Tiers**:
+    - `act`: Automated operations (read-only search, summarisation, drafting, memory reading).
+    - `approve`: High-impact actions queued for human sign-off (external publishing, client deliverables, monetary spend, Google holds/drafts).
+    - `human`: Strictly human-only decisions (grading, academic governance, legal/financial commitments).
+  - **Conduct Boundary (`conduct.never-claim-action`)**: Scans all agent answers (chat, Telegram, spoken voice turns) for unverified claims of completed external actions; automatically appends explicit factual corrections if an unperformed action was claimed.
+  - **Unified Ledger (`data/ledger.db`, `GET /ledger`)**: Auditable, append-only SQLite ledger logging every tool authorization, privacy scope evaluation, gate approval, and memory write.
+  - **Self-Protection (`change.only-aaron-amends`)**: Hard-blocks automated agents and self-improvement loops from modifying `constitution/`, `orchestrator/guard.py`, `common/rbac.py`, and `common/security.py`.
 
-### 4. Start all services
+### 4. 62-Specialist Workforce (`workforce/`)
+- Structured departmental hierarchy covering 12 operational disciplines: Executive Leadership, Academic Quality & Compliance, Curriculum & Learning Design, Research & Intelligence, Marketing & Growth, Sales & Partnerships, Technology & Platforms, Financial Strategy, People & Culture, Support & Success, Operations, and Governance.
+- Versioned subagent prompt definitions, capability bounds, and decision-rights matrices (`workforce/AGENTS/DECISION-RIGHTS.md`).
 
-```bash
-bash scripts/start_all.sh
-```
+### 5. Command Centre PWA (Offline 5-Job Cockpit)
+- **Zero-CDN Offline PWA**: Built with `ui/build.mjs` and `esbuild` into a self-contained bundle (`ui/dist/command_centre.bundle.js` + `ui/dist/command_centre.css`). Contains zero external CDN script or stylesheet dependencies, ensuring instant, offline-capable loading.
+- **5 Operating Jobs**:
+  1. **Today**: Overview, Daily Planner, Google Calendar/Gmail/Drive synchronization, and Daily Brief.
+  2. **Ask**: Direct multi-turn Chat with model picker and Department specialist dispatch.
+  3. **Approve**: Queue for 8 governance gates (`public_claim`, `generated_image`, `client_sensitive`, `paid_job`, `external_publish`, `clone_output`, `google_action`, `tool_call`) and self-improvement proposals.
+  4. **Work**: Deliverables library (DOCX/PDF generation), Content Pipeline (Kanban writing board), Production board, Media library, Engagements, Sector Intel, and Operating Plans.
+  5. **System**: Health & Cost, Quality Ops, Knowledge Base status & reindexing, Routing Inspector, Scheduled Runs, n8n automations, Self-Improve harness, Connections, and Constitution & Guard Ledger inspector.
+- **Responsive Shell**: Seamlessly transitions between wide desktop workstation views and mobile Phone Shell layout (screens ≤ 760px).
+- **Radial Voice Cockpit (`ui/apex_voice.js`)**: Hands-free voice assistant ("Hey Apex") with Silero/WebRTC/Energy VAD, live VOSK partial streaming, Whisper final transcription, barge-in interruption, and Kokoro ONNX local neural speech synthesis.
 
-### 5. Run a query
-
-```bash
-curl -X POST http://localhost:8000/query \
-  -H "Content-Type: application/json" \
-  -d '{"query": "What is agentic RAG and why does it matter?"}'
-```
+### 6. Personal Google Workspace Integration
+- **Sync Engine (`orchestrator/google_sync.py`, `google_link.py`)**: Periodic or on-demand synchronization of Google Calendar events and Gmail inbox/sent messages (last 3 days) into the local SQLite records store (`data/records.db`).
+- **Commitment & Decision Extraction**: LLM extraction pipeline identifying explicit personal commitments and decisions from non-bulk emails.
+- **Google Drive Mirroring**: Monitored sync of the dedicated `WijerCo` Google Drive folder into the Obsidian vault knowledge base.
+- **Drafts-Only Safety (`authority.google-drafts-only`)**: Google actions are strictly confined to creating un-sent Gmail drafts and tentative calendar holds; the system possesses no ability to dispatch live external emails or meeting invites.
 
 ---
 
 ## Service Map
 
-| Service | Port | Description |
-|---|---|---|
-| Orchestrator (FastAPI) | 8000 | Central command, `/query`, `/webhook` |
-| Local Data Agent | 8001 | Obsidian vault + Qdrant retrieval |
-| Search Agent | 8002 | SearXNG / Tavily web search |
-| Cloud Agent | 8003 | GCS / S3 metadata + content |
-| Notifier | 8004 | Apprise multi-channel notifications |
-| Indexer | 8005 | Vault embedding + Qdrant upsert |
-| Retriever | 8006 | Direct Qdrant semantic search |
-| Whisper | 8007 | Audio → Markdown transcription |
-| Voice Service | 8009 | VAD + Whisper + VOSK, REST and live WebSocket |
-| Video Pipeline | 8008 | FFmpeg/MoviePy video ops |
-| Qdrant | 6333 | Vector store (dashboard at /dashboard) |
-| Ollama | 11434 | Local LLM inference |
-| n8n | 5678 | Workflow automation |
-| SearXNG | 8080 | Self-hosted web search |
-
----
-
-## n8n Workflows
-
-Import from `n8n/workflows/`:
-
-- `rag_trigger.json` — runs a morning briefing query every weekday at 8am
-- `vault_reindex.json` — re-indexes the Obsidian vault every Sunday at 2am
-
-Go to n8n → Settings → Import Workflow.
-
----
-
-## Model Routing Logic
-
-The Pydantic router (`orchestrator/router.py`) selects the inference backend:
-
-| Condition | Backend |
-|---|---|
-| Token count > 512 | DeepSeek-R1 (cloud) |
-| Complexity keywords detected | DeepSeek-R1 (cloud) |
-| Short / simple query | Ollama llama3 (local) |
-
-Override thresholds via `ROUTER_TOKEN_THRESHOLD` in `.env`.
-
----
-
-## Media Pipelines
-
-### Audio → Transcript
-
-```bash
-python -m media.whisper_pipeline --file recording.mp3 --output ./transcripts
-```
-
-Or via REST:
-
-```bash
-curl -X POST http://localhost:8007/transcribe \
-  -d '{"audio_path": "/path/to/file.mp3"}'
-```
-
-### Video operations
-
-```bash
-# Trim
-python -m media.video_pipeline --trim input.mp4 00:01:00 00:02:30 output.mp4
-
-# Extract audio for Whisper
-curl -X POST http://localhost:8008/extract-audio \
-  -d '{"input_path": "/path/to/video.mp4"}'
-```
-
----
-
-## Voice — VAD, Whisper and VOSK
-
-Speech is a first-class input. Voice activity detection sits in front of both
-recognisers, so silence never reaches a model: on a recording with long gaps
-that is most of the runtime saved. The same gate runs on registry ingestion, so
-every audio asset benefits, not just the live microphone.
-
-### Engines
-
-| Engine | Latency | Accuracy | Notes |
+| Service | Port | Protocol | Description |
 |---|---|---|---|
-| `whisper` | utterance-level | highest | Punctuation, 90+ languages, auto-detect. Cannot produce partials. |
-| `vosk` | tens of ms | good | True streaming, fully offline, one language per model. |
-| `hybrid` | live + accurate | highest | VOSK drives the live caption; Whisper produces the text that is kept. |
+| **Orchestrator** | 8000 | HTTP / WS | FastAPI central command, `/query`, `/hybrid`, `/ledger`, `/status/summary`, PWA `/app` |
+| **Local Data Agent** | 8001 | HTTP / MCP | Obsidian vault + Qdrant dense retrieval subagent |
+| **Search Agent** | 8002 | HTTP / MCP | SearXNG / Tavily web intelligence subagent |
+| **Cloud Agent** | 8003 | HTTP / MCP | Cloud storage (GCS / AWS S3) retrieval subagent |
+| **Notifier** | 8004 | HTTP | Apprise multi-channel alerts (Telegram, Email, Desktop) |
+| **Indexer** | 8005 | HTTP | Incremental vault & knowledge base embedding pipeline |
+| **Retriever** | 8006 | HTTP | Direct hybrid vector + BM25 search service |
+| **Whisper** | 8007 | HTTP | Standalone audio-to-markdown transcription service |
+| **Video Pipeline** | 8008 | HTTP | FFmpeg and MoviePy video processing service |
+| **Voice Service** | 8009 | HTTP / WS | Real-time VAD, VOSK streaming, Whisper, Kokoro TTS, and live WebSocket |
+| **Qdrant** | 6333 | HTTP / gRPC | Distributed vector store (dashboard at `/dashboard`) |
+| **Ollama** | 11434 | HTTP | Local LLM inference server (native Windows or containerized) |
+| **n8n** | 5678 | HTTP | Workflow automation and scheduled background triggers |
+| **SearXNG** | 8080 | HTTP | Self-hosted privacy-focused metasearch engine |
+| **GPU Workers** *(optional)* | 8020 / 7860 | HTTP | XTTS voice cloning & MuseTalk / SadTalker avatar animation |
 
-On the same sentence, Whisper (`base`) returns `"What is Agentic Retrieval
-Augmented Generation?"` while VOSK (small English model) returns `"what is agent
-take retrieval augmented generation"` — faster and offline, but no punctuation
-and weaker on unusual words. `hybrid` shows the VOSK draft while you speak and
-keeps the Whisper text.
+---
 
-### VAD backends
+## Quick Start (Windows Production)
 
-`VAD_BACKEND=auto` picks the best installed and degrades rather than failing.
+### Prerequisites
+- Windows 10/11 Pro (64-bit)
+- Python 3.11+
+- Docker Desktop (with WSL2 backend)
+- Tailscale (for secure mesh network access between `wijerco` and `wijwork`)
+- `ffmpeg` (for media pipelines)
 
-| Backend | Requires | Cost | Notes |
-|---|---|---|---|
-| `silero` | torch + `silero-vad` | ~35x realtime | Neural, best in noise. Default when installed. |
-| `webrtc` | `webrtcvad` | ~1500x realtime | Very cheap, good in clean audio. |
-| `energy` | numpy only | ~550x realtime | Adaptive noise-floor gate. Always available. |
+### 1. Boot the Entire Stack
+The repository includes dedicated Windows double-click batch scripts that manage environment initialization, Docker dependencies, Ollama model verification, port sanitization, and service startup:
 
-Even Silero uses under 3% of one core, so any backend suits live streaming.
-On Windows `webrtcvad` has no prebuilt wheel and needs MSVC, so
-`requirements.txt` installs `webrtcvad-wheels` there — same import, same API.
+- **Launch Everything**: Double-click [`Start RAG Ecosystem.bat`](Start RAG Ecosystem.bat) (runs `scripts\launch.ps1` with execution policy bypassed).
+  - Starts Docker engine and services (Qdrant, n8n, SearXNG, containerized Ollama if not native).
+  - Verifies or starts native Windows Ollama if `OLLAMA_NATIVE=1`.
+  - Ensures required models are pulled (`llama3`, `nomic-embed-text`, etc.).
+  - Clears stale port holders (8000–8009) to prevent zombie processes.
+  - Starts the 8 core Python services in background hidden windows.
+  - Starts the operating daemon and channel bots (`scripts\start_channels.ps1`).
+  - Opens the Command Centre PWA in Edge/Chrome application mode.
+- **Graceful Shutdown**: Double-click [`Stop RAG Ecosystem.bat`](Stop RAG Ecosystem.bat) (runs `scripts\shutdown.ps1` to stop Python processes and take down Docker containers).
 
-### One-time VOSK setup
-
-Models are not bundled (small English is ~70 MB) and are gitignored:
-
+### 2. Manual CLI Verification
+To verify the system status from PowerShell:
 ```powershell
-.\scripts\download_vosk_model.ps1
+# Activate the virtual environment
+.\.venv\Scripts\Activate.ps1
+
+# Check deep health across all services
+Invoke-RestMethod http://localhost:8000/health/deep | ConvertTo-Json -Depth 4
+
+# View summary status
+Invoke-RestMethod http://localhost:8000/status/summary | ConvertTo-Json -Depth 4
 ```
-
-Without a model, `vosk` and `hybrid` fall back to `whisper` automatically.
-
-### Endpoints
-
-Voice service (8009): `GET /engines`, `POST /vad`, `POST /transcribe`,
-`POST /transcribe/upload`, `WS /ws/transcribe`.
-
-Orchestrator (8000): `GET /voice/engines`, `POST /voice/transcribe`,
-`POST /voice/ask` (audio in, routed answer out; operator role), `WS /voice/ws`.
-
-Security matches every other service: loopback is trusted, remote callers need
-`X-API-Key`, paths are confined to the media roots. Because a browser cannot set
-headers on a WebSocket handshake, `require_api_key` also accepts `?api_key=` on
-websocket connections.
-
-### Live protocol
-
-```
-ws://localhost:8009/ws/transcribe
-
--> {"engine":"hybrid","sample_rate":48000,"vad_backend":"auto","silence_ms":600}
-<- {"type":"ready","engine":"hybrid","vad":"silero","frame_ms":32}
--> <binary int16 mono PCM frames>
-<- {"type":"speech_start","at_s":1.83}
-<- {"type":"partial","text":"what is agentic","engine":"vosk"}
-<- {"type":"final","text":"What is agentic RAG?","engine":"whisper","confidence":0.91}
-<- {"type":"speech_end","at_s":4.20}
--> {"type":"stop"}
-<- {"type":"transcript","text":"What is agentic RAG?","duration_s":5.1}
-```
-
-### Always on, everywhere
-
-Voice is a property of the app, not of the chat page. One session is opened at
-the top level, so the wake word works on any page, and the top bar carries a
-live pill — `apex ● waiting / listening / speaking / off` — that starts and
-stops it from anywhere.
-
-The Apex console on the Overview page drives that same session. It previously
-used the browser's Web Speech API, which streams audio to Google in Chrome and
-does nothing at all in Firefox; it now shares the local stack, so there is one
-wake word, one engine, and nothing leaves the machine.
-
-Wake word and hands-free are **on by default**, and the mic opens on load
-without waiting for a click. Two deliberate limits on that:
-
-- Autostart is skipped unless the browser has already granted the microphone.
-  Prompting for permission on page load with no user action behind it is
-  hostile, and browsers increasingly refuse it anyway — the button still works
-  and prompts properly.
-- A deliberate "off" is remembered per browser (`cc_wake_word`,
-  `cc_hands_free`, `cc_voice_autostart`), so the default never overrides someone
-  who turned it off on purpose.
-
-`getUserMedia` requires `https://` or `localhost`.
-
-### Hands-free assistant
-
-Beyond dictation, the stack runs as a wake-word assistant that answers out loud.
-
-**Wake word.** With it on, the session starts asleep: audio is listened to
-continuously but only a grammar-constrained VOSK detector runs, so ordinary
-conversation in the room never reaches Whisper or a paid model. Say *"hey
-apex"* and it wakes, answers, and goes back to sleep after `WAKE_TIMEOUT_S` of
-quiet. Grammar mode is what makes this cheap — the decoder only has to choose
-between a few phrases and "something else", so it idles at a fraction of a core.
-
-Pick a wake word that does not occur in normal speech. "apex" is good;
-"computer" would fire constantly.
-
-**Barge-in.** While it talks, the microphone stays open, but the server switches
-to a detector matching only `BARGE_WORDS` (*stop, wait, cancel...*). So the reply
-can never be transcribed back as a question, yet saying "stop" cuts it off
-immediately. Without VOSK there is no detector, and the client mutes the mic
-during playback instead — safe, but you cannot interrupt.
-
-**Persona.** Spoken turns get a system prompt that typed chat never sees. The
-name is cosmetic; the length limit is not — an answer that reads well on screen
-is unbearable read aloud, so replies are capped at `VOICE_MAX_SENTENCES` and
-markdown is forbidden. Override the whole thing with `VOICE_PERSONA`.
-
-### Two runtimes
-
-| | Command Centre tab | Always-on daemon |
-|---|---|---|
-| Start | 🎙 in the Chat composer | `.\scripts\start_voice_daemon.ps1` |
-| Needs a browser | yes | no |
-| Speech out | browser voices | local Windows voices (SAPI) |
-| Mic | shared with the OS | held exclusively |
-
-They both drive the same `LiveSession`, so wake word, VAD, engines and barge-in
-behave identically.
-
-The daemon is **not** started by `start_all.ps1` on purpose: it holds the
-microphone exclusively, so running it alongside the browser tab means whichever
-grabbed the mic first wins. Run one or the other.
-
-```powershell
-.\scripts\start_voice_daemon.ps1 -ListDevices
-.\scripts\start_voice_daemon.ps1 -Device 1 -Voice "Catherine"
-```
-
-Test it without speaking by replaying a file through the whole pipeline:
-
-```bash
-python -m media.voice_daemon --wav sample.wav --fast --no-speak --max-turns 1
-```
-
-### Voice control of the Command Centre
-
-The conversation drives the whole cockpit, not just the chat box.
-
-| Say | What happens |
-|---|---|
-| "show me deliverables", "open sector intel", "go to usage" | The page changes |
-| "what's in my content pipeline", "read me the sector intel" | It fetches the page and says it, and moves there |
-| "what did I spend today" | Reads the usage figures |
-| "reindex the vault", "run the harness" | Asks first, then runs it on "yes" |
-
-Matching is a deterministic local table, not a model call. Navigation has to
-feel like pressing the button — a round trip to an LLM to work out which page
-you meant would make voice slower than the mouse. Navigation and read-outs cost
-nothing and take 0-600ms. Anything the table does not recognise falls straight
-through to the normal agent, so ordinary questions are unaffected.
-
-Two distinctions the table is careful about:
-
-- *"What did I spend"* is the usage page; *"what does a diagnostic sprint cost"*
-  is a knowledge-base question. Matching bare "cost" would answer the wrong one
-  confidently.
-- Anything that changes state or spends money confirms first, and the "yes" is
-  word-bounded so *"yesterday's deliverables"* never triggers a re-index.
-
-Add pages or commands in `orchestrator/voice_commands.py`; the page keys are
-checked against the UI's own navigation by a test, so a rename cannot silently
-break voice navigation.
-
-### Screen awareness
-
-The assistant can look at the display and answer about it — *"what's on my
-screen?"*, *"what does this error say?"*, *"summarise this page"*. Spoken screen
-questions are detected and answered by looking, instead of being sent to
-retrieval where they have no answer.
-
-**Read-only by design.** It can see; it cannot click, type, or launch anything.
-A test asserts no input-synthesis or process-spawning call ever appears in
-`media/screen.py`.
-
-**Privacy.** Everything else in the voice stack runs locally — VAD, VOSK,
-Whisper, the wake word — and no audio leaves the machine. A screenshot is
-different: it is the most sensitive thing this system can transmit. So:
-
-- Off unless `SCREEN_AWARENESS_ENABLED=true`.
-- Never automatic. Every capture answers a request made at that moment.
-- Every capture is written to the audit log, and sending one to a cloud provider
-  is logged separately as `vision.cloud_upload`.
-- Windows matching `SCREEN_BLOCKLIST` (password managers, banking) are refused.
-- A local vision model is preferred, and then the image never leaves at all:
-
-```bash
-ollama pull llama3.2-vision      # or llava, qwen2.5vl, moondream
-```
-
-`GET /screen/status` reports which path is in use and says plainly whether
-screenshots stay on the machine.
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/screen/status` | Capability + whether images stay local |
-| GET | `/screen/window` | Foreground window title and app — no pixels captured |
-| POST | `/screen/describe` | Capture and answer a question (operator role) |
-
-`/screen/window` is deliberately outside the capture gate: it reads only the
-window title, which is often enough to know what someone is working on and costs
-nothing.
-
-### Ingestion
-
-`media/ingest/audio.py` transcribes through `media.asr` (VAD-gated, engine
-selectable via `INGEST_ASR_ENGINE`), then writes segments to the registry's
-`transcripts` table. If that layer cannot load it falls back to the original
-`whisper_pipeline` path, so ingestion degrades rather than failing.
 
 ---
 
@@ -391,48 +160,166 @@ selectable via `INGEST_ASR_ENGINE`), then writes segments to the registry's
 
 ```
 agentic-rag-ecosystem/
-├── docker-compose.yml          # Qdrant, Ollama, n8n, SearXNG
-├── requirements.txt
-├── .env.example
-├── orchestrator/
-│   ├── main.py                 # FastAPI entry point
-│   ├── graph.py                # LangGraph state machine
-│   ├── router.py               # Model routing logic
-│   └── state.py                # Shared state schema
-├── agents/
-│   ├── local_data_agent.py     # FastMCP: Obsidian + Qdrant
-│   ├── search_agent.py         # FastMCP: SearXNG / Tavily
-│   └── cloud_agent.py          # FastMCP: GCS / S3
-├── rag/
-│   ├── embedder.py             # Ollama nomic-embed-text
-│   ├── indexer.py              # Vault → Qdrant pipeline
-│   └── retriever.py            # Semantic search service
-├── media/
-│   ├── audio.py                # Canonical PCM: decode, resample, framing
-│   ├── vad.py                  # Voice activity detection (silero/webrtc/energy)
-│   ├── asr.py                  # Unified ASR: whisper | vosk | hybrid + LiveSession
-│   ├── vosk_engine.py          # VOSK offline streaming recogniser
-│   ├── voice_service.py        # Voice service: REST + WebSocket (port 8009)
-│   ├── ingest/audio.py         # Registry ingestion, VAD-gated
-│   ├── whisper_pipeline.py     # Faster-Whisper transcription
-│   └── video_pipeline.py       # FFmpeg / MoviePy
-├── notifications/
-│   └── notifier.py             # Apprise engine
-├── n8n/workflows/              # n8n JSON workflow exports
-├── config/
-│   └── searxng-settings.yml
-└── scripts/
-    ├── setup.sh
-    ├── start_all.sh
-    └── index_vault.sh
+├── docker-compose.yml              # Container infrastructure: Qdrant, Ollama, n8n, SearXNG
+├── requirements.txt                # Production Python dependencies
+├── requirements-dev.txt            # Dev & test dependencies (pytest, respx, freezegun)
+├── pyproject.toml                  # Pytest and coverage configuration
+├── .gitleaks.toml                  # Secret scanning rules and allowlists
+├── .pre-commit-config.yaml         # Pre-commit git hooks
+├── Start RAG Ecosystem.bat         # One-click Windows ecosystem launcher
+├── Stop RAG Ecosystem.bat          # One-click Windows ecosystem shutdown
+│
+├── orchestrator/                   # Core FastAPI orchestrator & LangGraph state machine
+│   ├── main.py                     # FastAPI application entry point & router aggregation
+│   ├── graph.py                    # LangGraph state graph & retrieval nodes
+│   ├── guard.py                    # Constitutional Guard, authority checks & ledger
+│   ├── constitution.py             # Constitution loader & vault mirroring
+│   ├── daemon.py                   # Autonomous operating daemon & background cycle
+│   ├── llm_registry.py             # Multi-provider LLM registry & local-only resolver
+│   ├── model_policy.py             # Task-to-model tier assignment policy
+│   ├── fallback_chain.py           # Provider fallback & spend budget breaker
+│   ├── classifier.py               # Scored task classifier & confidence estimator
+│   ├── context_assembler.py        # Context deduplication, diversity, & citation rendering
+│   ├── dashboard.py                # Dashboard API facade (re-exports domain routes)
+│   ├── dashboard_routes/           # Decomposed dashboard routes (vault, content, kb, today)
+│   ├── deliverables.py             # Document deliverables drafting & rendering engine
+│   ├── outputs.py                  # Real-time document drafting engine & SSE stream
+│   ├── google_sync.py              # Personal Google Calendar & Gmail synchronization
+│   ├── google_actions.py           # Gated draft/hold proposal execution
+│   ├── records.py                  # SQLite unified records store (calendar, mail, commitments)
+│   ├── records_api.py              # REST API for records, Google link, and push
+│   ├── voice.py                    # Orchestrator voice router, WebSocket, & commands
+│   ├── voice_tts.py                # Text-to-speech synthesis router (Kokoro/ElevenLabs)
+│   ├── status_summary.py           # Low-latency status collector for small screens
+│   ├── schedule_registry.py        # Unified scheduler reader (daemon, n8n, Task Scheduler)
+│   ├── weekly_report.py            # Automated weekly operational report generator
+│   └── trace.py                    # Per-request execution telemetry & trace logger
+│
+├── constitution/                   # Constitutional rules & tool authority tables
+│   ├── CONSTITUTION.md             # Readable constitution text (Aaron & human review)
+│   ├── rules.yaml                  # Structured constitution rules, enforcers, & test bindings
+│   └── tools.yaml                  # Authority tier classification for all available tools
+│
+├── common/                         # Cross-cutting foundational modules
+│   ├── security.py                 # Loopback trust, API key gates, path confinement & audit log
+│   ├── rbac.py                     # 3-tier Role-Based Access Control (viewer, operator, admin)
+│   ├── health.py                   # Deep health probing & dependency check aggregation
+│   ├── retry.py                    # Tenacity-backed async retry decorators
+│   └── startup.py                  # Startup dependency validation & fail-fast checks
+│
+├── rag/                            # Retrieval-Augmented Generation subsystem
+│   ├── schema.py                   # Provenance-carrying Chunk dataclass
+│   ├── retriever.py                # Direct hybrid vector + BM25 + ONNX reranker service
+│   ├── indexer.py                  # Incremental vault & knowledge base indexing pipeline
+│   ├── embedder.py                 # Embedding generation (nomic-embed-text / Ollama)
+│   ├── reranker.py                 # Cross-encoder reranking models & ONNX inference
+│   ├── media_index.py              # Media asset indexing & moment search
+│   └── visual_embedder.py          # Multimodal CLIP visual embeddings
+│
+├── memory/                         # Cognitive memory & long-term retention
+│   ├── memory_store.py             # Semantic memory storage via Qdrant
+│   ├── memory_agent.py             # Candidate fact extraction & evidence recording
+│   ├── recall.py                   # Unified context recall across conversations
+│   └── consolidation.py            # Nightly episodic memory consolidation & verification
+│
+├── workforce/                      # WijerCo organizational workforce definition
+│   ├── README.md                   # Workforce structure, departments, and roster
+│   ├── AGENTS/                     # Department agent definitions and decision rights
+│   └── SKILLS/                     # 118 generated specialist capability skills
+│
+├── ui/                             # 5-Job Command Centre Progressive Web App (PWA)
+│   ├── package.json                # Local build tooling (esbuild, React 18)
+│   ├── build.mjs                   # Fast esbuild bundle script (zero public CDN dependency)
+│   ├── command_centre.html         # Lean PWA container page
+│   ├── apex_voice.js               # Radial voice cockpit, VAD, WebSocket client & audio
+│   ├── apex_outputs.js             # Document drafting side-pane & stream renderer
+│   ├── sw.js                       # Service worker caching app shell for offline resilience
+│   ├── manifest.webmanifest        # PWA application manifest
+│   ├── dist/                       # Compiled production assets (bundle.js, bundle.css)
+│   └── src/                        # Modular React frontend source components and views
+│
+├── agents/                         # Standalone FastMCP micro-agents
+│   ├── local_data_agent.py         # Local data subagent (Obsidian vault + Qdrant)
+│   ├── search_agent.py             # Web intelligence subagent (SearXNG / Tavily)
+│   └── cloud_agent.py              # Cloud storage subagent (GCS / AWS S3)
+│
+├── media/                          # Media generation, transcription & voice pipelines
+│   ├── voice_service.py            # Real-time voice service (port 8009)
+│   ├── asr.py                      # Unified Whisper / VOSK / Hybrid recognition engine
+│   ├── vad.py                      # Neural Voice Activity Detection (Silero / WebRTC)
+│   ├── vosk_engine.py              # Offline streaming VOSK recognizer
+│   ├── whisper_pipeline.py         # Faster-Whisper utterance transcription
+│   ├── video_pipeline.py           # FFmpeg / MoviePy video operations
+│   ├── tts.py                      # Local Kokoro ONNX neural speech synthesis
+│   ├── screen.py                   # Read-only screen awareness & window context
+│   └── render.py                   # Automated video rendering & composition
+│
+├── channels/                       # Inbound & outbound communication channels
+│   ├── telegram_bot.py             # Long-polling Telegram interface (commands & approvals)
+│   └── email_poller.py             # IMAP/SMTP personal email polling & notification bridge
+│
+├── harness/                        # Evaluation, verification & self-improvement harness
+│   ├── eval_suite.py               # Benchmark task runner & scoring judges
+│   ├── golden.py                   # Golden question-and-answer test dataset
+│   ├── recall_set.py               # Ground-truth retrieval recall test suite
+│   ├── loop.py                     # Self-improvement proposal evaluation cycle
+│   └── store.py                    # Proposal persistence and constitutional mutation gates
+│
+├── sector-intel/                   # Higher education sector intelligence data pipeline
+│   ├── src/                        # Higher Education Data (DoE / QILT) ingestion pipeline
+│   └── data/published/             # Clean validated sector benchmarking datasets
+│
+├── gpu_workers/                    # Optional remote self-hosted GPU media workers
+│   ├── voice_worker.py             # XTTS voice cloning worker
+│   ├── avatar_worker.py            # SadTalker / MuseTalk video avatar synthesis
+│   └── musetalk_worker.py          # Real-time lip-synchronization worker
+│
+├── mcp_server/                     # Model Context Protocol stdio bridges
+│   └── cowork_mcp.py               # FastMCP bridge exposing ecosystem tools to Claude Desktop
+│
+├── publishers/                     # External publication and content distribution
+│   ├── youtube.py                  # Authenticated YouTube API video publisher
+│   └── linkedin.py                 # LinkedIn professional publishing bridge
+│
+├── notifications/                  # Central notification dispatcher
+│   └── notifier.py                 # Apprise-powered multi-channel alert engine
+│
+├── deploy/                         # Production Windows scripts & setup runbooks
+│   ├── backup.ps1                  # Hardened nightly backup (SQLite online API + Qdrant)
+│   ├── restore_drill.ps1           # Automated backup verification & restoration drill
+│   ├── wijerco-native-ollama.ps1   # Native Windows Ollama deployment & model migration
+│   ├── wijerco-vault-sync.bat      # Syncthing vault two-way pairing between nodes
+│   └── wijerco-backup-kb-setup.bat # Syncthing knowledge base sync & scheduled backup task
+│
+├── scripts/                        # Operational management and automation scripts
+│   ├── launch.ps1                  # Master ecosystem bootstrap and service coordinator
+│   ├── shutdown.ps1                # Clean multi-service termination script
+│   ├── start_all.ps1               # Core Python microservices starter with port clearing
+│   ├── stop_all.ps1                # Python service termination by PID and port inspection
+│   ├── start_channels.ps1          # Background daemon and channel bot launcher
+│   ├── watchdog.ps1                # Local scheduled service health monitor (5-min interval)
+│   ├── rehearsal.ps1               # Weekly operational disaster recovery rehearsal
+│   └── tune_router.py              # Offline routing classifier parameter tuning script
+│
+└── tests/                          # Automated pytest test suites
+    ├── conftest.py                 # Test fixtures, mock services, and environment harnesses
+    ├── unit/                       # Unit tests (security, constitution, RAG, voice, daemon)
+    └── eval/                       # Retrieval recall and golden answer evaluation tests
 ```
 
 ---
 
-## Phase Roadmap
+## Operating Roadmap & Status
 
-| Phase | Weeks | Status |
-|---|---|---|
-| 1 — Docker + Orchestrator + FastAPI | 1–2 | Ready to deploy |
-| 2 — Agentic RAG + Obsidian + n8n | 3–4 | Ready to deploy |
-| 3 — Whisper + Video + Apprise | 5–6 | Ready to deploy |
+| Phase | Milestone | Shipped Scope | Status |
+|---|---|---|---|
+| **Phase 1** | Foundation | Docker stack, FastAPI orchestrator, 3 FastMCP agents, Apprise notifications | **Complete** |
+| **Phase 2** | Agentic RAG | Hybrid RAG, BM25 + Qdrant RRF fusion, Cross-Encoder reranker, LangGraph state machine | **Complete** |
+| **Phase 3** | Media & Content Studio | Whisper transcription, video pipeline, Content Studio Kanban, media library & moments | **Complete** |
+| **Phase 4** | Autonomous Operating Layer | Operating daemon (60s cycle), task state, budget breaker ($50/mo), memory consolidation | **Complete** |
+| **Phase 5** | Product-Grade Deployment | Hardened RBAC, SQLite online backup, restore drill, Windows watchdog, pre-commit gitleaks | **Complete** |
+| **Phase 0** | Data Integrity (Nov 2026) | Sample data explicitly marked (`markSample()`), incremental indexer, real DoE/QILT sector intel | **Complete** |
+| **Phase 2** | Records & Personal Sync (Nov 2026) | Personal Google Calendar/Gmail/Drive sync, commitments extraction, Today view | **Complete** |
+| **Phase 3** | 5-Job Cockpit & Audio (Dec 2026) | 5 Jobs (Today, Ask, Approve, Work, System), esbuild offline bundle, Radial voice, Kokoro TTS | **Complete** |
+| **Phase 4** | Agent Quality & Workforce (Dec 2026) | 62-agent workforce, job-based model policy, pre-approval QA gates, weekly report | **Complete** |
+| **Constitution** | Governance & Guard (Dec 2026) | Version 2 Constitution (7 Articles), Guard authority engine, append-only SQLite ledger | **Complete** |
