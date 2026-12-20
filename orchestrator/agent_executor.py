@@ -27,6 +27,7 @@ from typing import Any, AsyncGenerator
 from .llm_registry import MODELS
 from .token_optimizer import pick_model, rough_token_count
 from .cost_tracker import tracker as cost_tracker
+from .context_hygiene import compact_messages, redact_secrets
 
 MAX_TOOL_ITERS = 12         # rounds the model may spend CALLING tools.
 # The n8n Workflow SDK build path is a gated chain (plan -> sdk reference ->
@@ -1046,6 +1047,7 @@ async def _openai_loop(spec, system, user, history, tools, name_map, autonomous:
     # text answer (tools off) so the turn can never dead-end after only searching.
     for i in range(MAX_TOOL_ITERS + 1):
         final_turn = i == MAX_TOOL_ITERS
+        messages = compact_messages(messages)
         if final_turn:
             # tool_choice="none" is not enough for Gemini: it answers with one
             # more tool call and no text, so the turn ends empty. Say it too.
@@ -1076,7 +1078,7 @@ async def _openai_loop(spec, system, user, history, tools, name_map, autonomous:
                 result = await _execute(tc.function.name, args, name_map, autonomous=autonomous)
                 yield {"type": "tool_result", "tool": name_map.get(tc.function.name, tc.function.name),
                        "ok": _tool_ran(result)}
-                messages.append({"role": "tool", "tool_call_id": tc.id, "content": result[:6000]})
+                messages.append({"role": "tool", "tool_call_id": tc.id, "content": redact_secrets(result)[:6000]})
             continue
 
         # Final answer
@@ -1120,6 +1122,7 @@ async def _anthropic_loop(spec, system, user, history, tools, name_map, autonomo
     # so the model is forced to synthesise a text answer instead of dead-ending.
     for i in range(MAX_TOOL_ITERS + 1):
         final_turn = i == MAX_TOOL_ITERS
+        messages = compact_messages(messages)
         # The final round keeps the tool definitions but forbids calling them:
         # the API refuses a request whose history holds tool_use blocks when
         # no tools are defined.
@@ -1141,7 +1144,7 @@ async def _anthropic_loop(spec, system, user, history, tools, name_map, autonomo
                     result = await _execute(block.name, block.input, name_map, autonomous=autonomous)
                     yield {"type": "tool_result", "tool": name_map.get(block.name, block.name),
                            "ok": _tool_ran(result)}
-                    tool_results.append({"type": "tool_result", "tool_use_id": block.id, "content": result[:6000]})
+                    tool_results.append({"type": "tool_result", "tool_use_id": block.id, "content": redact_secrets(result)[:6000]})
             messages.append({"role": "user", "content": tool_results})
             continue
 
