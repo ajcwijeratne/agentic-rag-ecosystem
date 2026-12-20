@@ -30,13 +30,17 @@ def test_role_for_request_resolution(rbac_env):
     def get_role(req: rbac.Request):
         return {"role": rbac.role_for_request(req)}
 
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 5000))
 
-    # In-memory testclient is loopback -> admin
+    # Loopback request -> admin
     assert client.get("/role").json()["role"] == "admin"
 
-    # Remote anonymous request
+    # Remote anonymous request forwarded by local proxy
     assert client.get("/role", headers={"x-forwarded-for": "203.0.113.195"}).json()["role"] == "anonymous"
+
+    # Non-loopback peer cannot spoof x-forwarded-for: 127.0.0.1 to gain admin
+    remote_client = TestClient(app, client=("203.0.113.195", 5000))
+    assert remote_client.get("/role", headers={"x-forwarded-for": "127.0.0.1"}).json()["role"] == "anonymous"
 
     # Remote viewer request
     assert client.get(

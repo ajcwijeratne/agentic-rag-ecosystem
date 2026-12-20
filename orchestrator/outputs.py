@@ -46,7 +46,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from common.security import require_admin
+from common.rbac import require_role
 
 from . import dashboard as dash
 
@@ -606,7 +606,7 @@ def outputs_detect(body: DetectBody) -> dict:
     return req.public() if req else {"document": False}
 
 
-@router.post("/outputs/draft", dependencies=[Depends(require_admin)])
+@router.post("/outputs/draft", dependencies=[Depends(require_role("operator"))])
 async def outputs_draft(body: DraftBody) -> dict:
     req = detect(body.request)
     if req is None:
@@ -684,7 +684,7 @@ async def outputs_stream(oid: str):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-@router.put("/outputs/{oid}", dependencies=[Depends(require_admin)])
+@router.put("/outputs/{oid}", dependencies=[Depends(require_role("operator"))])
 def outputs_save(oid: str, body: SaveBody) -> dict:
     job = _JOBS.get(check_id(oid))
     if job and job.running:
@@ -699,7 +699,7 @@ def outputs_save(oid: str, body: SaveBody) -> dict:
     return record(oid, p, fm2, None) | {"saved": True}
 
 
-@router.post("/outputs/{oid}/stop", dependencies=[Depends(require_admin)])
+@router.post("/outputs/{oid}/stop", dependencies=[Depends(require_role("operator"))])
 def outputs_stop(oid: str) -> dict:
     return {"stopped": stop(check_id(oid))}
 

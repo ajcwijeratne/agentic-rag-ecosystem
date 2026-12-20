@@ -22,6 +22,7 @@ import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException, Request, status
 from starlette.requests import HTTPConnection
@@ -31,15 +32,20 @@ from starlette.responses import Response
 # Auth
 # ---------------------------------------------------------------------------
 
-_LOOPBACK = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1", "testclient"}
+_LOOPBACK = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
 
 
 def _client_host(conn: HTTPConnection) -> str:
-    fwd = conn.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
     client = conn.client
-    return client.host if client else ""
+    peer = client.host if client else ""
+    # Only trust X-Forwarded-For when the direct peer is loopback (e.g. local
+    # Tailscale Serve proxy forwarding a remote client). A remote peer must
+    # never be allowed to spoof X-Forwarded-For: 127.0.0.1 to gain admin.
+    if peer in _LOOPBACK:
+        fwd = conn.headers.get("x-forwarded-for")
+        if fwd:
+            return fwd.split(",")[0].strip()
+    return peer
 
 
 def is_loopback(conn: HTTPConnection) -> bool:

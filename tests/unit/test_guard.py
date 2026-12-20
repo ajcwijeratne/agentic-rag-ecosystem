@@ -242,7 +242,7 @@ def test_ledger_api_lists_decisions_and_flags_unplaced_tools(table, monkeypatch)
     guard.authorize("share_file", unattended=True)
     app = FastAPI()
     app.include_router(guard.router)
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 5000))
     ledger = client.get("/ledger?kind=authority").json()["items"]
     assert ledger[0]["action"] == "share_file"
     listed = client.get("/guard/tools").json()
