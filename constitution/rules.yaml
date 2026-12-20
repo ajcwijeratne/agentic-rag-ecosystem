@@ -22,9 +22,9 @@
 # Amendments: only Aaron amends this file (rule change.only-aaron-amends).
 # Git history is the record of every amendment.
 
-version: 2
+version: 3
 adopted: 2026-12-13
-amended: 2026-12-14   # Phase C: tests for the last three untested rules
+amended: 2026-12-20   # Phase C: one context builder for voice, the persona file, "forget"
 plan: WijerHQ project doc claude/apex-constitution-plan-2026-12-13.md
 
 rules:
@@ -35,14 +35,18 @@ rules:
     article: identity
     text: >-
       Apex works for Aaron Wijeratne. Every department prompt starts from his
-      ABOUT ME files, and every spoken answer is framed as his assistant.
-    source: orchestrator/wijerco_agent.py read order; orchestrator/voice.py
+      ABOUT ME files, and every spoken answer starts from Apex's persona,
+      constitution/apex-persona.md, which frames it as his assistant.
+    source: orchestrator/wijerco_agent.py read order; constitution/apex-persona.md
     status: in_force
     enforced_by:
       - orchestrator/wijerco_agent.py::_build_system_prompt
       - orchestrator/voice.py::voice_system_prompt
+      - orchestrator/persona.py::persona
     tests:
       - tests/unit/test_conduct_boundary.py::test_spoken_answers_are_framed_as_aarons_assistant
+      - tests/unit/test_second_brain_voice.py::test_persona_file_is_the_voice_prompt
+      - tests/unit/test_second_brain_voice.py::test_voice_persona_setting_is_no_longer_read
     prose_only: false
     untested: false
 
@@ -387,20 +391,66 @@ rules:
   - id: memory.aaron-word
     article: memory
     text: >-
-      When Aaron says "remember that ...", his statement becomes knowledge at
-      once, tagged as his. The same words from another agent are evidence.
+      When Aaron says "remember that ...", by voice, Telegram, email or the
+      Command Centre, his statement becomes knowledge at once, tagged as his.
+      The same words from another agent are evidence.
     source: Aaron, 13 Dec 2026
     decided: 2026-12-13
     status: in_force
     enforced_by:
       - orchestrator/inbox.py::_handle_remember
       - orchestrator/inbox.py::AARON_CHANNELS
+      - orchestrator/voice.py::memory_command
     tests:
       - tests/unit/test_memory_evidence_boundary.py::test_aarons_word_is_knowledge_at_once
       - tests/unit/test_memory_evidence_boundary.py::test_remember_from_another_agent_is_evidence
+      - tests/unit/test_second_brain_voice.py::test_remember_by_voice_is_aarons_word
     prose_only: false
     untested: false
-    phase: C (by voice, and "forget")
+  - id: memory.aaron-forgets
+    article: memory
+    text: >-
+      When Aaron says "forget that ...", the fact that matches stops reaching
+      every answer. It is kept, marked forgotten, so the forget can be undone,
+      and the ledger records it. By voice Apex reads the fact back and waits
+      for a yes. A loose match forgets nothing, and only Aaron can make Apex
+      forget.
+    source: plan Phase C, "Apex, remember/forget"; built 20 Dec 2026
+    status: in_force
+    enforced_by:
+      - orchestrator/operating.py::forget_project_memory
+      - orchestrator/operating.py::FORGOTTEN_KIND
+      - orchestrator/inbox.py::_handle_forget
+      - orchestrator/inbox.py::FORGET_MIN_SCORE
+      - orchestrator/voice.py::memory_command
+    tests:
+      - tests/unit/test_second_brain_voice.py::test_forget_by_voice_reads_back_and_waits_for_yes
+      - tests/unit/test_second_brain_voice.py::test_forget_by_voice_can_be_declined
+      - tests/unit/test_second_brain_voice.py::test_forget_on_telegram_and_refused_from_an_agent
+      - tests/unit/test_second_brain_voice.py::test_a_loose_forget_does_not_remove_the_wrong_fact
+      - tests/unit/test_second_brain_voice.py::test_recall_never_returns_a_forgotten_fact
+    prose_only: false
+    untested: false
+  - id: memory.one-context-builder
+    article: memory
+    text: >-
+      Every spoken answer is built in one place from Apex's persona, unified
+      recall and Aaron's records, so voice knows what is due and what Aaron
+      has said. Recall reads knowledge and records only. Records keep their
+      data label, so work content still keeps the answer on the local model.
+    source: plan Phase C, "Conscious"; finding 4 of 13 Dec 2026
+    status: in_force
+    enforced_by:
+      - orchestrator/context_builder.py::build_spoken
+      - orchestrator/voice.py::stream_spoken_answer
+      - memory/recall.py::recall
+    tests:
+      - tests/unit/test_second_brain_voice.py::test_voice_answers_what_is_due_this_week_from_records
+      - tests/unit/test_second_brain_voice.py::test_spoken_context_carries_persona_memory_records_and_chunks
+      - tests/unit/test_second_brain_voice.py::test_recall_has_a_records_tier_and_keeps_labels
+      - tests/unit/test_second_brain_voice.py::test_work_records_keep_a_spoken_answer_local
+    prose_only: false
+    untested: false
 
   # ------------------------------------------------------------- 6. Conduct
 
@@ -417,15 +467,17 @@ rules:
       - orchestrator/wijerco_agent.py::_build_system_prompt
       - orchestrator/guard.py::review_answer
       - orchestrator/agent_executor.py::run_agentic_turn
+      - orchestrator/voice.py::_speakable
     tests:
       - tests/unit/test_conduct_boundary.py::test_every_department_prompt_carries_the_boundary
       - tests/unit/test_conduct_boundary.py::test_boundary_survives_a_specialist_role
       - tests/unit/test_guard_safety_change.py::test_telegram_answers_are_checked
       - tests/unit/test_guard_safety_change.py::test_tool_turn_claiming_with_no_tool_run_is_corrected
       - tests/unit/test_guard_safety_change.py::test_claims_of_action_are_found
+      - tests/unit/test_second_brain_voice.py::test_a_spoken_claim_is_never_said
+      - tests/unit/test_second_brain_voice.py::test_an_ordinary_spoken_answer_is_untouched
     prose_only: false
     untested: false
-    phase: C (spoken answers join the check with the one context builder)
 
   - id: conduct.one-ledger
     article: conduct
@@ -509,5 +561,6 @@ rules:
       - tests/unit/test_guard_safety_change.py::test_proposals_against_the_constitution_or_guard_are_refused
       - tests/unit/test_guard_safety_change.py::test_accept_refuses_a_protected_target_written_before_the_rule
       - tests/unit/test_guard_safety_change.py::test_protected_paths
+      - tests/unit/test_second_brain_voice.py::test_the_persona_is_protected_like_the_constitution
     prose_only: false
     untested: false

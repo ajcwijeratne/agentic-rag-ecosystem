@@ -337,6 +337,11 @@ def add_project_memory(project: str, content: str, *, source: str = "operator", 
 # memory.memory_agent.CANDIDATE_KIND must stay equal to this; a test checks.
 CANDIDATE_KIND = "agent_candidate"
 
+# A fact Aaron told Apex to forget (rule memory.aaron-forgets). The row is kept,
+# with its earlier kind in meta.was_kind, so the forget can be undone and the
+# ledger entry still points at something, but no reader gets it back.
+FORGOTTEN_KIND = "forgotten"
+
 _KIND_SQL = "CASE WHEN json_valid(meta) THEN json_extract(meta, '$.kind') END"
 
 
@@ -361,8 +366,11 @@ def list_project_memory(
         clauses.append(f"{_KIND_SQL} = ?")
         params.append(kind)
     elif not include_evidence:
+        clauses.append(f"COALESCE({_KIND_SQL}, '') NOT IN (?, ?)")
+        params.extend([CANDIDATE_KIND, FORGOTTEN_KIND])
+    else:
         clauses.append(f"COALESCE({_KIND_SQL}, '') <> ?")
-        params.append(CANDIDATE_KIND)
+        params.append(FORGOTTEN_KIND)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     try:
         with _db() as conn:
@@ -390,10 +398,90 @@ def list_project_memory(
             continue
         if not kind and not include_evidence and row_kind == CANDIDATE_KIND:
             continue
+        if not kind and row_kind == FORGOTTEN_KIND:
+            continue
         out.append(row)
         if len(out) >= limit:
             break
     return out
+
+
+def _terms(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]{3,}", (text or "").lower())) - _STOP_TERMS
+
+
+_STOP_TERMS = {"the", "and", "that", "this", "with", "for", "from", "about", "his", "her",
+               "our", "are", "was", "were", "has", "have", "had", "not", "but", "you", "your"}
+
+
+def find_project_memory(text: str, *, project: str | None = None, limit: int = 3) -> list[dict]:
+    """Knowledge rows that best match some words, best first, each with a score.
+
+    The score is the share of the words' terms the row holds, so "forget that
+    the Deakin contract is five years" finds the row about the Deakin contract.
+    Evidence and forgotten rows are never returned.
+    """
+    want = _terms(text)
+    if not want:
+        return []
+    scored = []
+    for row in list_project_memory(project=project, limit=500):
+        have = _terms(row.get("content", ""))
+        if not have:
+            continue
+        score = len(want & have) / len(want)
+        if score > 0:
+            scored.append({**row, "score": round(score, 3)})
+    scored.sort(key=lambda r: (r["score"], r.get("created_at") or ""), reverse=True)
+    return scored[:limit]
+
+
+def forget_project_memory(memory_id: str, *, actor: str = "aaron", channel: str = "") -> dict | None:
+    """Mark one fact forgotten so no reader gets it again. Returns the row, or None.
+
+    The row stays, marked, so the forget is recorded and can be undone with
+    restore_project_memory. Every forget goes in the ledger.
+    """
+    with _db() as conn:
+        row = conn.execute("SELECT * FROM project_memories WHERE memory_id=?", (memory_id,)).fetchone()
+        if row is None:
+            return None
+        data = _row(row)
+        meta = data.get("meta") or {}
+        if meta.get("kind") == FORGOTTEN_KIND:
+            return data
+        meta = {**meta, "was_kind": meta.get("kind"), "kind": FORGOTTEN_KIND,
+                "forgotten_at": _now(), "forgotten_by": actor, "forgotten_via": channel}
+        conn.execute("UPDATE project_memories SET meta=? WHERE memory_id=?", (json.dumps(meta), memory_id))
+    data["meta"] = meta
+    try:
+        from . import guard
+
+        guard.record("memory_write", data.get("project") or "general", "forgotten",
+                     rule="memory.aaron-forgets", actor=actor,
+                     detail={"memory_id": memory_id, "channel": channel,
+                             "text": (data.get("content") or "")[:200]})
+    except Exception:  # noqa: BLE001 - the ledger never blocks a write
+        pass
+    return data
+
+
+def restore_project_memory(memory_id: str) -> bool:
+    """Undo a forget: the row gets its earlier kind back."""
+    with _db() as conn:
+        row = conn.execute("SELECT meta FROM project_memories WHERE memory_id=?", (memory_id,)).fetchone()
+        if row is None:
+            return False
+        meta = _loads(row["meta"], {})
+        if meta.get("kind") != FORGOTTEN_KIND:
+            return False
+        meta["kind"] = meta.pop("was_kind", None)
+        if meta["kind"] is None:
+            meta.pop("kind")
+        for k in ("forgotten_at", "forgotten_by", "forgotten_via"):
+            meta.pop(k, None)
+        conn.execute("UPDATE project_memories SET meta=? WHERE memory_id=?", (json.dumps(meta), memory_id))
+    return True
 
 
 def activate_plan(plan_id: str, actor: str = "operator") -> dict[str, Any]:

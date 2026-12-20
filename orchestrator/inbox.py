@@ -72,13 +72,25 @@ _REMEMBER_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+# "forget that <fact>", "forget about <fact>", "Apex, forget: <fact>". A bare
+# "forget it" is not a command; it means "never mind".
+_FORGET_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay)\s+)?(?:apex[,:]?\s+)?forget(?:\s+that\b|\s+about\b|\s*:)\s*(?P<fact>\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# A forget acts on the best match only when most of the words agree, so a
+# loose phrase never removes the wrong fact.
+FORGET_MIN_SCORE = 0.6
+
 # Channels where the sender is Aaron himself: the Telegram bot answers only
 # his chat ID, the email poller only his allow-listed senders, and the cockpit
 # is his Command Centre. On these, "remember that ..." is his word and becomes
 # knowledge at once (Aaron's decision, 13 Dec 2026; constitution rule
 # memory.aaron-word). Anywhere else (cowork, api) the sender may be another
 # agent, so the same words are recorded as evidence and must be verified.
-AARON_CHANNELS = frozenset({"telegram", "cockpit", "email"})
+# Voice is the Command Centre's microphone, behind the same operator key.
+AARON_CHANNELS = frozenset({"telegram", "cockpit", "email", "voice"})
 
 _QUESTION_STARTS = (
     "what", "who", "when", "where", "why", "how", "is ", "are ", "does ",
@@ -96,7 +108,7 @@ class InboxMessage(BaseModel):
 
 
 def classify_inbox(text: str, mode: str = "auto") -> str:
-    """Return one of: approval, approval_help, outcome, start_plan, remember, plan, ask, task."""
+    """Return one of: approval, approval_help, outcome, start_plan, remember, forget, plan, ask, task."""
     if mode in ("ask", "task", "plan"):
         return mode
     stripped = text.strip()
@@ -114,6 +126,8 @@ def classify_inbox(text: str, mode: str = "auto") -> str:
         return "start_plan"
     if _REMEMBER_RE.match(stripped):
         return "remember"
+    if _FORGET_RE.match(stripped):
+        return "forget"
     if stripped.lower().startswith("plan:"):
         return "plan"
     lower = stripped.lower()
@@ -276,11 +290,60 @@ async def _handle_remember(msg: InboxMessage) -> dict[str, Any]:
                         "knowledge base supports it, or if Aaron says it himself.")}
 
 
+def forget_target(text: str, project: str | None = None) -> tuple[str, dict | None]:
+    """(the words after "forget that", the fact they match or None)."""
+    m = _FORGET_RE.match((text or "").strip())
+    if not m:
+        return "", None
+    words = m.group("fact").strip().rstrip(".?!")
+    hits = operating.find_project_memory(words, project=project, limit=1)
+    best = hits[0] if hits and hits[0]["score"] >= FORGET_MIN_SCORE else None
+    return words, best
+
+
+async def forget_semantic(fact: dict) -> int:
+    """Drop the same words from the semantic store, where "remember" also put them.
+
+    Best effort: project memory is the record, and recall reads it.
+    """
+    removed = 0
+    try:
+        from memory.memory_store import store
+
+        text = (fact.get("content") or "").strip()
+        for entry in await store.recall(text, top_k=5, entity=fact.get("project") or None):
+            if (entry.content or "").strip() == text:
+                await store.delete(entry.id)
+                removed += 1
+    except Exception:  # noqa: BLE001
+        pass
+    return removed
+
+
+async def _handle_forget(msg: InboxMessage) -> dict[str, Any]:
+    if msg.channel not in AARON_CHANNELS:
+        # memory.aaron-forgets: only Aaron removes a fact from memory.
+        return {"kind": "forget", "ok": False,
+                "message": "Only Aaron can make Apex forget something."}
+    words, best = forget_target(msg.text, msg.project)
+    if not words:
+        raise HTTPException(status_code=400, detail="forget command not understood")
+    if best is None:
+        return {"kind": "forget", "ok": False,
+                "message": f"I don't have anything that matches \"{words}\"."}
+    operating.forget_project_memory(best["memory_id"], actor="aaron", channel=msg.channel)
+    await forget_semantic(best)
+    return {"kind": "forget", "ok": True, "memory_id": best["memory_id"],
+            "message": f"Forgotten: {best['content']}"}
+
+
 @router.post("/inbox")
 async def inbox(msg: InboxMessage) -> dict[str, Any]:
     kind = classify_inbox(msg.text, msg.mode)
     if kind == "remember":
         return await _handle_remember(msg)
+    if kind == "forget":
+        return await _handle_forget(msg)
     if kind == "approval":
         return _handle_approval(msg)
     if kind == "approval_help":

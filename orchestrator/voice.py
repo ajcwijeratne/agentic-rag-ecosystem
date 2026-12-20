@@ -56,13 +56,13 @@ VOICE_ALLOW_LOCAL: bool = os.getenv("VOICE_ALLOW_LOCAL", "true").lower() in ("1"
 # a cough that clears VAD would otherwise each cost a paid call.
 AUTO_QUERY_MIN_CHARS: int = int(os.getenv("VOICE_AUTO_QUERY_MIN_CHARS", "8"))
 
-# Persona for spoken conversation. The name is cosmetic; the length instruction
-# is not. An answer that reads well on screen is unbearable aloud — nobody wants
-# 400 words and a bulleted list read at them, and the listener cannot skim. This
-# is applied only to voice turns, so typed chat keeps its normal fuller answers.
+# Persona for spoken conversation. The words live in constitution/apex-persona.md
+# (orchestrator/persona.py), which replaced the VOICE_PERSONA setting in Phase C.
+# The length instruction is not cosmetic: an answer that reads well on screen is
+# unbearable aloud, so this is applied only to voice turns, and typed chat keeps
+# its normal fuller answers.
 VOICE_ASSISTANT_NAME: str = os.getenv("VOICE_ASSISTANT_NAME", "Apex")
 VOICE_MAX_SENTENCES: int = int(os.getenv("VOICE_MAX_SENTENCES", "3"))
-VOICE_PERSONA: str = os.getenv("VOICE_PERSONA", "").strip()
 
 # Model used for spoken turns. Providers differ enormously in when they emit the
 # first token, which is the only thing that matters once answers are streamed
@@ -122,19 +122,11 @@ VOICE_ESSENTIAL_TIMEOUT_S: float = float(os.getenv("VOICE_ESSENTIAL_TIMEOUT_S", 
 
 
 def voice_system_prompt() -> str:
-    """The framing sent with every spoken turn."""
-    if VOICE_PERSONA:
-        return VOICE_PERSONA
-    return (
-        f"You are {VOICE_ASSISTANT_NAME}, Aaron's voice assistant. This answer "
-        f"will be read aloud, so reply in at most {VOICE_MAX_SENTENCES} short "
-        "sentences of plain spoken English. No markdown, no bullet points, no "
-        "headings, no code blocks, no URLs — they are unreadable aloud. Lead "
-        "with the answer itself rather than restating the question. If the "
-        "honest answer is that you do not know, say so briefly. If the full "
-        "answer genuinely needs more detail, give the short version and say it "
-        "is on screen."
-    )
+    """The framing sent with every spoken turn: who Apex is and how it speaks."""
+    from .persona import persona
+
+    kw = {"name": VOICE_ASSISTANT_NAME, "max_sentences": VOICE_MAX_SENTENCES}
+    return persona("identity", **kw) + "\n\n" + persona("speaking", **kw)
 
 _ws_url = VOICE_SERVICE_URL.replace("https://", "wss://").replace("http://", "ws://")
 VOICE_WS_URL: str = f"{_ws_url.rstrip('/')}/ws/transcribe"
@@ -289,6 +281,35 @@ async def voice_transcribe(
 # Speak-to-answer
 # ---------------------------------------------------------------------------
 
+async def memory_command(query: str, session_id: str) -> dict | None:
+    """ "Apex, remember that ..." and "Apex, forget that ..." by voice.
+
+    Remember: Aaron's word, so it is knowledge at once, as on Telegram (rule
+    memory.aaron-word). Forget: Apex reads the matching fact back and waits for
+    a yes, because a misheard forget would remove the wrong thing (rule
+    memory.aaron-forgets). Returns None when the words are neither.
+    """
+    from .inbox import InboxMessage, _FORGET_RE, _REMEMBER_RE, _handle_remember, forget_target
+    from .voice_commands import Command, set_pending
+
+    text = (query or "").strip()
+    if _REMEMBER_RE.match(text):
+        result = await _handle_remember(InboxMessage(channel="voice", sender="voice", text=text))
+        return {"answer": result.get("message") or "Remembered.", "route": "memory",
+                "model": "", "cost_usd": 0.0, "memory": {"remembered": result.get("memory_id")}}
+    if _FORGET_RE.match(text):
+        words, best = forget_target(text)
+        if best is None:
+            return {"answer": f"I don't have anything in memory that matches {words}.",
+                    "route": "memory", "model": "", "cost_usd": 0.0}
+        cmd = Command(kind="forget", target=best["memory_id"], spoken=best["content"],
+                      confirm=f"Forget this: {best['content']}? Say yes to confirm.")
+        set_pending(session_id, cmd)
+        return {"answer": cmd.confirm, "route": "memory", "model": "", "cost_usd": 0.0,
+                "ui": {"pending": cmd.target, "kind": cmd.kind}}
+    return None
+
+
 async def _direct_answer(query: str, session_id: str, force_route: str | None = None):
     """
     Answers that need no model and so cannot be streamed: Command Centre
@@ -305,6 +326,10 @@ async def _direct_answer(query: str, session_id: str, force_route: str | None = 
         return await run_command(approved)
     if reply is not None:
         return {"answer": reply, "route": "ui", "model": "", "cost_usd": 0.0}
+
+    said = await memory_command(query, session_id)
+    if said is not None:
+        return said
 
     cmd = interpret(query)
     if cmd is not None:
@@ -351,6 +376,10 @@ async def _run_hybrid(
         if reply is not None:
             return {"session_id": session_id, "query": query, "answer": reply,
                     "route": "ui", "model": "", "cost_usd": 0.0}
+
+        said = await memory_command(query, session_id)
+        if said is not None:
+            return {"session_id": session_id, "query": query, **said}
 
         cmd = interpret(query)
         if cmd is not None:
@@ -423,9 +452,9 @@ async def voice_ask(
     return {"session_id": session_id, "transcript": transcript, **answer}
 
 
-def spoken_system_prompt(rag_context: list) -> str:
+def spoken_system_prompt(rag_context: list, memory: list | None = None, records_text: str = "") -> str:
     """
-    A compact system prompt for spoken turns.
+    A compact system prompt for spoken turns, built by the one context builder.
 
     The written path builds about 40,000 characters — roughly 10,000 tokens of
     department brief, ABOUT ME and knowledge base — before any retrieved context
@@ -434,38 +463,50 @@ def spoken_system_prompt(rag_context: list) -> str:
     time-to-first-token from about 1.5s to about 6s, and the listener hears all
     of that as silence.
 
-    A spoken turn therefore gets identity, the retrieved context and the brevity
-    rules, and nothing else. VOICE_LEAN_PROMPT=false restores the full brief.
+    A spoken turn therefore gets the persona's identity, what memory and
+    records hold, the retrieved context and the speaking rules, and nothing
+    else. VOICE_LEAN_PROMPT=false puts the full brief in front of it.
     """
+    from .context_builder import compose
+    from .persona import persona
+
+    kw = {"name": VOICE_ASSISTANT_NAME, "max_sentences": VOICE_MAX_SENTENCES}
+    lean = compose(identity=persona("identity", **kw), speaking=persona("speaking", **kw),
+                   memory=memory, records_text=records_text, rag_context=rag_context)
     if not VOICE_LEAN_PROMPT:
         from .wijerco_agent import _build_system_prompt
 
-        full = _build_system_prompt("research_intelligence", rag_context)
-        return full + "\n\n---\n\n" + voice_system_prompt()
+        return _build_system_prompt("research_intelligence", rag_context) + "\n\n---\n\n" + lean
+    return lean
 
-    parts = [
-        "You are " + VOICE_ASSISTANT_NAME + ", the voice of Aaron Wijeratne's "
-        "Command Centre. Aaron is an Academic Director in Australian higher "
-        "education; answer in that context."
-    ]
 
-    lines = []
-    for chunk in rag_context or []:
-        if isinstance(chunk, dict):
-            text = (chunk.get("text") or "").strip()
-            source = chunk.get("file") or chunk.get("source") or ""
-        else:
-            text, source = str(chunk).strip(), ""
-        if text:
-            lines.append("- " + text[:700] + ("  [" + str(source) + "]" if source else ""))
-    if lines:
-        parts.append(
-            "Answer from this retrieved context where it is relevant:\n"
-            + "\n".join(lines)
-        )
+SPOKEN_CORRECTION = "Just to be clear, I haven't done that. It's a draft for you to act on."
 
-    parts.append(voice_system_prompt())
-    return "\n\n".join(parts)
+
+def _speakable(fragment: str, held: list) -> str:
+    """A fragment as it may be spoken: sentences that claim an action are replaced.
+
+    Rule conduct.never-claim-action, for voice. Speech cannot be taken back, so
+    the check runs on each fragment before it is spoken, not on the answer
+    afterwards. A fragment can hold several sentences; only the ones that
+    claim an action go. The first is replaced by SPOKEN_CORRECTION, later ones
+    in the same answer are dropped.
+    """
+    import re
+
+    from . import guard
+
+    if not guard.check_claims(fragment):
+        return fragment
+    kept = []
+    for sentence in re.split(r"(?<=[.!?])\s+", fragment.strip()):
+        if guard.check_claims(sentence):
+            held.append(sentence)
+            if len(held) == 1:
+                kept.append(SPOKEN_CORRECTION)
+        elif sentence:
+            kept.append(sentence)
+    return " ".join(kept)
 
 
 # ---------------------------------------------------------------------------
@@ -534,9 +575,18 @@ async def stream_spoken_answer(query: str, session_id: str, force_route: str | N
 
     timer.mark_retrieval(len(rag_context))
 
-    system = spoken_system_prompt(rag_context)
+    from .context_builder import build_spoken, records_brief  # noqa: F401 - records_brief for tests
+
+    built = await build_spoken(query, rag_context, name=VOICE_ASSISTANT_NAME,
+                               max_sentences=VOICE_MAX_SENTENCES)
+    system = built["system"]
+    if not VOICE_LEAN_PROMPT:
+        from .wijerco_agent import _build_system_prompt
+
+        system = _build_system_prompt("research_intelligence", rag_context) + "\n\n---\n\n" + system
 
     chunker = SentenceChunker()
+    held: list[str] = []
     spoken_index = 0
     full = ""
     model_key = ""
@@ -552,6 +602,9 @@ async def stream_spoken_answer(query: str, session_id: str, force_route: str | N
             timer.mark_first_token()
             full += token
             for fragment in chunker.push(token):
+                fragment = _speakable(fragment, held)
+                if not fragment:
+                    continue
                 timer.mark_first_audio()
                 yield {"type": "speak", "text": fragment, "index": spoken_index}
                 spoken_index += 1
@@ -560,11 +613,20 @@ async def stream_spoken_answer(query: str, session_id: str, force_route: str | N
             cost = event.get("cost_usd", 0.0) or cost
 
     for fragment in chunker.flush():
+        fragment = _speakable(fragment, held)
+        if not fragment:
+            continue
         timer.mark_first_audio()
         yield {"type": "speak", "text": fragment, "index": spoken_index}
         spoken_index += 1
 
     answer = cap_sentences(full.strip(), VOICE_MAX_SENTENCES)
+    if held:
+        from . import guard
+
+        # The transcript on screen keeps what the model wrote, with the
+        # correction the Guard adds everywhere else, and the ledger records it.
+        answer = guard.review_answer(answer, route="voice")
     measured = timer.finish(answer, model_key, spoken_index)
     add_voice_turn(session_id, query, answer, model_key, cost)
     yield {

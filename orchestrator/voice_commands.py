@@ -308,7 +308,7 @@ def match_voice_console(text: str) -> str | None:
 
 @dataclass
 class Command:
-    kind:    str            # navigate | readout | action | voice
+    kind:    str            # navigate | readout | action | voice | forget
     target:  str
     spoken:  str = ""
     events:  list = field(default_factory=list)
@@ -415,6 +415,19 @@ def _page_label(page: str) -> str:
 
 async def execute(cmd: Command) -> dict:
     """Run a command and return an answer payload shaped like the others."""
+    if cmd.kind == "forget":
+        # Confirmed by a yes (orchestrator.voice.memory_command asked first).
+        from . import operating
+        from .inbox import forget_semantic
+
+        row = operating.forget_project_memory(cmd.target, actor="aaron", channel="voice")
+        if row is None:
+            return {"answer": "That fact is no longer in memory.", "route": "memory",
+                    "model": "", "cost_usd": 0.0}
+        await forget_semantic(row)
+        return {"answer": f"Forgotten: {row.get('content')}", "route": "memory",
+                "model": "", "cost_usd": 0.0, "memory": {"forgotten": cmd.target}}
+
     if cmd.kind == "voice":
         _phrases, settings, say = VOICE_CONSOLE[cmd.target]
         return {

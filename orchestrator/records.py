@@ -425,3 +425,63 @@ def today(now: datetime | None = None) -> dict[str, Any]:
         "waiting_on": waiting[:20],
         "decisions": decisions[:10],
     }
+
+
+# ---------------------------------------------------------------------------
+# Spoken and recalled forms (Phase C: one recall, voice reads records)
+# ---------------------------------------------------------------------------
+
+def say_date(value: str | None) -> str:
+    """A date as a person says it: "Thursday 27 November". Times keep "3:00 pm"."""
+    d = _local_date(value)
+    if d is None:
+        return ""
+    out = f"{d:%A} {d.day} {d:%B}"
+    if value and len(value) > 10:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            t = dt.astimezone(TZ)
+            out += " at " + f"{t:%I:%M %p}".lstrip("0").lower()
+        except ValueError:
+            pass
+    return out
+
+
+def describe(r: dict) -> str:
+    """One line for a record, used by recall and the spoken context."""
+    kind, title = r.get("kind"), (r.get("title") or "").strip()
+    who = (r.get("counterparty") or "").strip()
+    if kind == "commitment":
+        due = say_date(r.get("due_at"))
+        if r.get("owner") == "other":
+            head = f"Waiting on {who}" if who else "Owed to Aaron"
+        else:
+            head = f"Aaron owes {who}" if who else "Aaron's commitment"
+        return f"{head}: {title}" + (f" (due {due})" if due else "") + (
+            f" [{r.get('status')}]" if r.get("status") not in (None, "open") else "")
+    if kind == "meeting":
+        when = say_date(r.get("start_at"))
+        names = ", ".join(r.get("attendees") or (r.get("meta") or {}).get("attendees") or [])
+        return f"Meeting: {title}" + (f", {when}" if when else "") + (f", with {names}" if names else "") + (
+            " [cancelled]" if r.get("status") == "cancelled" else "")
+    if kind == "decision":
+        return f"Decision: {title}" + (f" ({who})" if who else "")
+    if kind == "person":
+        meta = r.get("meta") or {}
+        last = say_date(meta.get("last_contact"))
+        return f"Person: {title} <{who}>" + (f", last in touch {last}" if last else "")
+    return title
+
+
+def week(now: datetime | None = None, days: int = 7) -> dict[str, Any]:
+    """What a spoken "what's due this week" needs: today() plus the week's meetings."""
+    now = (now or datetime.now(timezone.utc)).astimezone(TZ)
+    out = today(now=now)
+    d0, end = now.date(), now.date() + timedelta(days=days)
+    out["week_meetings"] = sorted(
+        (_brief(r) for r in list_records(kind="meeting", limit=500)
+         if r["status"] != "cancelled" and (d := _local_date(r.get("start_at"))) and d0 < d <= end),
+        key=lambda x: x.get("start_at") or "")
+    return out
