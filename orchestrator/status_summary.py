@@ -228,9 +228,15 @@ async def status_summary() -> dict:
     overall = "ok" if not down else ("down" if any(s["name"] == SERVICE_LABELS["qdrant"] for s in down) else "degraded")
     n_gates = len(gates) if ok_g and isinstance(gates, list) else None
     n_props = len(props) if ok_p and isinstance(props, list) else None
+    from . import llm_registry
+    is_local_only = bool(llm_registry.local_only())
+    local_spec = llm_registry.MODELS.get("ollama/llama3")
+    local_model_tag = local_spec.model_id if local_spec else llm_registry.local_model_id()
     return {
         "at": now.isoformat(timespec="seconds"),
         "overall": overall,
+        "local_only": is_local_only,
+        "local_model": local_model_tag,
         "services": services,
         "daemon": _daemon_state(ok_dm, dm, now),
         "voice": _voice(ok_e, eng, ok_t, tts),

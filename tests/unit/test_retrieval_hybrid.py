@@ -170,3 +170,51 @@ def test_rerank_uses_onnx_without_torch_and_picks_it_up_later(tmp_path, monkeypa
     ranked = reranker.rerank("time", chunks, top_k=2)
     assert [c["text"] for c in ranked] == ["time time", "time"]
     assert reranker.status()["backend"] == "onnx"
+
+
+async def test_ensure_bm25_cold_start_lock_prevents_duplicate_scrolls(monkeypatch):
+    scroll_calls = 0
+
+    async def fake_count(collection):
+        await asyncio.sleep(0.02)
+        return 9
+
+    async def fake_scroll(collection):
+        nonlocal scroll_calls
+        scroll_calls += 1
+        await asyncio.sleep(0.05)
+        docs = [SPRINT] + OTHERS
+        return [d["text"] for d in docs], docs
+
+    monkeypatch.setattr(retriever, "_points_count", fake_count)
+    monkeypatch.setattr(retriever, "_scroll_texts", fake_scroll)
+    monkeypatch.setattr(retriever, "BM25_CHECK_SEC", 300.0)
+
+    # Fire 8 concurrent cold-start calls: only ONE Qdrant scroll should occur!
+    await asyncio.gather(*(retriever._ensure_bm25("wijerco_knowledge") for _ in range(8)))
+    assert scroll_calls == 1
+
+
+async def test_dense_and_bm25_run_concurrently(monkeypatch):
+    events: list[str] = []
+
+    async def slow_dense(query, top_k, threshold, collection):
+        events.append("dense_start")
+        await asyncio.sleep(0.05)
+        events.append("dense_end")
+        return [dict(SPRINT, score=0.88, collection=collection)]
+
+    async def fake_ensure(collection):
+        events.append("bm25_ensure")
+        retriever.update_bm25_corpus([SPRINT["text"]], [SPRINT], collection=collection)
+
+    monkeypatch.setattr(retriever, "_dense_search", slow_dense)
+    monkeypatch.setattr(retriever, "_ensure_bm25", fake_ensure)
+    monkeypatch.setattr(reranker, "_load_encoder", lambda: None)
+
+    out = await retriever.search("client time", top_k=3, collection="wijerco_knowledge")
+    assert out and out[0]["chunk_id"] == "s1"
+    # dense_start happens immediately via create_task BEFORE dense_end, overlapping bm25_ensure
+    assert events.index("dense_start") < events.index("dense_end")
+    assert "bm25_ensure" in events
+    assert events.index("bm25_ensure") < events.index("dense_end")

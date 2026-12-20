@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -48,47 +49,88 @@ QDRANT_COLLECTION: str = os.getenv("QDRANT_COLLECTION", "obsidian_vault")
 VAULT_PATH: Path       = Path(os.getenv("OBSIDIAN_VAULT_PATH", str(Path.home() / "ObsidianVault")))
 WIJERCO_PATH: Path     = Path(os.getenv("WIJERCO_PATH", r"C:\Users\ajwij\Claude Cowork\WijerCo"))
 WIJERCO_COLLECTION: str = os.getenv("WIJERCO_COLLECTION", "wijerco_knowledge")
-CHUNK_SIZE: int        = int(os.getenv("CHUNK_SIZE", "400"))   # words
-CHUNK_OVERLAP: int     = int(os.getenv("CHUNK_OVERLAP", "50")) # words
+CHUNK_SIZE: int        = int(os.getenv("CHUNK_SIZE", "400"))       # words
+CHUNK_OVERLAP: int     = int(os.getenv("CHUNK_OVERLAP", "50"))     # words
+MIN_CHUNK_WORDS: int   = int(os.getenv("MIN_CHUNK_WORDS", "120"))  # target minimum before emitting
 PORT: int              = int(os.getenv("INDEXER_PORT", "8005"))
 VECTOR_DIM: int        = 768
 KB_RUNS_PATH: Path     = Path(os.getenv("KB_RUNS_PATH", str(Path(__file__).resolve().parent.parent / "data" / "kb_index_runs.jsonl")))
 
 
-def _record_run(collection: str, docs: int, chunks: int, duration_s: float) -> None:
+def _record_run(
+    collection: str,
+    docs: int,
+    chunks: int,
+    duration_s: float,
+    *,
+    chunks_embedded: int = 0,
+    chunks_removed: int = 0,
+    chunks_unchanged: int | None = None,
+    full: bool = False,
+) -> dict[str, Any]:
     """Append one index-run record so the Command Centre reports real
-    last-indexed times. Best-effort: an unwritable path never fails a run."""
+    last-indexed times and incremental delta stats. Best-effort: an unwritable
+    path never fails a run."""
+    if chunks_unchanged is None:
+        chunks_unchanged = max(0, chunks - chunks_embedded)
+    rec = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "collection": collection,
+        "docs": docs,
+        "chunks": chunks,
+        "chunks_total": chunks,
+        "chunks_embedded": chunks_embedded,
+        "chunks_removed": chunks_removed,
+        "chunks_unchanged": chunks_unchanged,
+        "full": bool(full),
+        "duration_s": round(duration_s, 1),
+    }
     try:
         KB_RUNS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        rec = {
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "collection": collection,
-            "docs": docs,
-            "chunks": chunks,
-            "duration_s": round(duration_s, 1),
-        }
         with KB_RUNS_PATH.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec) + "\n")
     except Exception as exc:
         print(f"[indexer] Could not record run: {exc}")
+    return rec
+
+
+def last_index_runs() -> dict[str, dict[str, Any]]:
+    """Return the most recent recorded run per collection from KB_RUNS_PATH."""
+    runs: dict[str, dict[str, Any]] = {}
+    try:
+        if not KB_RUNS_PATH.exists():
+            return runs
+        for line in KB_RUNS_PATH.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            coll = rec.get("collection")
+            if coll:
+                runs[str(coll)] = rec
+    except Exception:
+        pass
+    return runs
 
 
 # ---------------------------------------------------------------------------
 # Qdrant helpers
 # ---------------------------------------------------------------------------
 
-async def ensure_collection() -> None:
+async def ensure_collection(collection: str | None = None) -> None:
     """Create the Qdrant collection if it doesn't already exist."""
+    target = collection or QDRANT_COLLECTION
     async with httpx.AsyncClient() as client:
-        # Check if collection exists
-        resp = await client.get(f"{QDRANT_URL}/collections/{QDRANT_COLLECTION}", timeout=10.0)
+        resp = await client.get(f"{QDRANT_URL}/collections/{target}", timeout=10.0)
         if resp.status_code == 200:
-            print(f"[indexer] Collection '{QDRANT_COLLECTION}' already exists.")
+            print(f"[indexer] Collection '{target}' already exists.")
             return
 
-        # Create it
         resp = await client.put(
-            f"{QDRANT_URL}/collections/{QDRANT_COLLECTION}",
+            f"{QDRANT_URL}/collections/{target}",
             json={
                 "vectors": {
                     "size": VECTOR_DIM,
@@ -98,7 +140,7 @@ async def ensure_collection() -> None:
             timeout=15.0,
         )
         resp.raise_for_status()
-        print(f"[indexer] Created collection '{QDRANT_COLLECTION}'.")
+        print(f"[indexer] Created collection '{target}'.")
 
 
 try:
@@ -111,11 +153,12 @@ except Exception:  # pragma: no cover
 
 
 @async_retry()
-async def upsert_points(points: list[dict[str, Any]]) -> None:
+async def upsert_points(points: list[dict[str, Any]], collection: str | None = None) -> None:
     """Batch upsert a list of Qdrant point dicts. Retries on transient errors."""
+    target = collection or QDRANT_COLLECTION
     async with httpx.AsyncClient() as client:
         resp = await client.put(
-            f"{QDRANT_URL}/collections/{QDRANT_COLLECTION}/points",
+            f"{QDRANT_URL}/collections/{target}/points",
             json={"points": points},
             timeout=60.0,
         )
@@ -158,40 +201,101 @@ async def delete_points(ids: list[str], collection: str = QDRANT_COLLECTION) -> 
 
 
 # ---------------------------------------------------------------------------
-# Chunking
+# Chunking & Stable Chunk IDs
 # ---------------------------------------------------------------------------
 
 def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
     words = text.split()
+    step = max(1, chunk_size - overlap)
     chunks, i = [], 0
     while i < len(words):
         chunks.append(" ".join(words[i : i + chunk_size]))
-        i += chunk_size - overlap
+        if i + chunk_size >= len(words):
+            break
+        i += step
     return chunks
 
 
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*\S)\s*$")
+_DIVIDER_RE = re.compile(r"^\s*(?:---+|\*\*\*+|___+)\s*$")
+
+
+def _split_preserving_structure(body: str, chunk_size: int, overlap: int) -> list[str]:
+    """Split a Markdown block into chunks of at most `chunk_size` words with
+    `overlap` words between consecutive windows, while preserving line breaks
+    (paragraphs, Markdown tables, bullet lists, code fences)."""
+    stripped = body.strip()
+    if not stripped:
+        return []
+
+    total_words = len(stripped.split())
+    if total_words <= chunk_size:
+        return [stripped]
+
+    step = max(1, chunk_size - max(0, overlap))
+    lines = stripped.splitlines()
+
+    # Tokenize into (token_or_sep, is_word) keeping newlines intact.
+    units: list[str] = []
+    word_unit_indices: list[int] = []
+    for li, line in enumerate(lines):
+        if li > 0:
+            units.append("\n")
+        parts = re.split(r"(\S+)", line)
+        for part in parts:
+            if not part:
+                continue
+            if not part.isspace():
+                word_unit_indices.append(len(units))
+            units.append(part)
+
+    n_words = len(word_unit_indices)
+    if n_words == 0:
+        return []
+    if n_words <= chunk_size:
+        return [stripped]
+
+    pieces: list[str] = []
+    i = 0
+    while i < n_words:
+        end_w = min(i + chunk_size, n_words)
+        u_start = word_unit_indices[i]
+        u_end = word_unit_indices[end_w - 1]
+        piece = "".join(units[u_start : u_end + 1]).strip()
+        if piece:
+            pieces.append(piece)
+        if end_w >= n_words:
+            break
+        i += step
+    return pieces
 
 
 def chunk_with_sections(
     text: str,
     chunk_size: int = CHUNK_SIZE,
     overlap: int = CHUNK_OVERLAP,
+    min_chunk_words: int | None = None,
 ) -> list[tuple[str, str]]:
     """Chunk Markdown into (chunk_text, section_heading) pairs.
 
-    Heading-aware and paragraph-aware:
+    Heading-aware and structure-preserving:
       * Splits on Markdown headings; each chunk carries its immediate heading
         as the section, and a heading breadcrumb (title > section > subsection)
         is prefixed onto the chunk text so section context is embedded with it.
-      * Splits a section body on blank lines and packs paragraphs only up to a
-        small minimum, so dense fact blocks (key/value lists, short deliverable
-        lists) become their own retrievable chunks instead of being diluted
-        inside one large section chunk.
+      * Preserves internal Markdown newlines (tables, bullet lists, paragraphs)
+        instead of flattening whitespace.
+      * Packs consecutive paragraphs within a section up to `chunk_size` (with
+        overlap between chunks when a section exceeds `min_chunk_words` /
+        `chunk_size`) rather than emitting tiny 25-word zero-overlap fragments.
+      * Keeps standalone horizontal rules ('---') separate so `indexable_chunks`
+        can drop them cleanly without polluting prose chunks.
     """
+    if min_chunk_words is None:
+        min_chunk_words = min(MIN_CHUNK_WORDS, max(40, chunk_size // 2))
+
     # 1. Split into heading blocks, tracking the heading breadcrumb.
     stack: list[tuple[int, str]] = []
-    blocks: list[tuple[str, str, list[str]]] = []   # (breadcrumb, heading, body)
+    blocks: list[tuple[str, str, list[str]]] = []   # (breadcrumb, heading, body_lines)
     current_lines: list[str] = []
 
     def _flush_block() -> None:
@@ -214,22 +318,13 @@ def chunk_with_sections(
             current_lines.append(line)
     _flush_block()
 
-    # 2. Within each block, group paragraphs (blank-line separated) into chunks.
-    min_chunk_words = 25
     pairs: list[tuple[str, str]] = []
 
     def _emit(crumb: str, heading: str, body: str) -> None:
-        words = body.split()
-        if not words:
-            return
-        i = 0
-        while i < len(words):
-            piece = " ".join(words[i : i + chunk_size])
+        for piece in _split_preserving_structure(body, chunk_size=chunk_size, overlap=overlap):
             pairs.append((f"{crumb}\n\n{piece}" if crumb else piece, heading))
-            if len(words) <= chunk_size:
-                break
-            i += chunk_size - overlap
 
+    # 2. Within each block, group paragraphs (blank-line separated) into chunks.
     for crumb, heading, lines in blocks:
         paragraphs: list[str] = []
         buf: list[str] = []
@@ -238,6 +333,11 @@ def chunk_with_sections(
                 if buf:
                     paragraphs.append("\n".join(buf))
                     buf = []
+            elif _DIVIDER_RE.match(l):
+                if buf:
+                    paragraphs.append("\n".join(buf))
+                    buf = []
+                paragraphs.append(l.strip())
             else:
                 buf.append(l)
         if buf:
@@ -246,11 +346,38 @@ def chunk_with_sections(
         acc: list[str] = []
         acc_words = 0
         for p in paragraphs:
-            acc.append(p)
-            acc_words += len(p.split())
-            if acc_words >= min_chunk_words:
-                _emit(crumb, heading, "\n\n".join(acc))
-                acc, acc_words = [], 0
+            if _DIVIDER_RE.match(p):
+                if acc:
+                    _emit(crumb, heading, "\n\n".join(acc))
+                    acc, acc_words = [], 0
+                _emit(crumb, heading, p)
+                continue
+
+            p_words = len(p.split())
+            # Flush accumulated paragraphs once we have a substantial chunk and
+            # adding the next paragraph would push past the target chunk_size.
+            if acc and acc_words >= min_chunk_words and (acc_words + p_words) > chunk_size:
+                # Carry trailing overlap words from the end of `acc` into the next
+                # group if `overlap > 0` so context isn't lost across paragraph splits.
+                full_body = "\n\n".join(acc)
+                _emit(crumb, heading, full_body)
+                if overlap > 0:
+                    tail_pieces = _split_preserving_structure(full_body, chunk_size=overlap, overlap=0)
+                    # Take the last `overlap` words preserving structure
+                    all_words = full_body.split()
+                    if len(all_words) > overlap:
+                        tail_str = " ".join(all_words[-overlap:])
+                    else:
+                        tail_str = tail_pieces[-1] if tail_pieces else ""
+                    acc = [tail_str, p] if tail_str else [p]
+                    acc_words = len(tail_str.split()) + p_words
+                else:
+                    acc = [p]
+                    acc_words = p_words
+            else:
+                acc.append(p)
+                acc_words += p_words
+
         if acc:
             _emit(crumb, heading, "\n\n".join(acc))
 
@@ -261,12 +388,84 @@ def indexable_chunks(text: str) -> list[tuple[int, str, str]]:
     """(position, chunk, section) for every chunk worth indexing.
 
     Heading-only chunks (a section's '---' divider) are left out. The position
-    still counts them, so the point ids of the chunks that remain do not move
-    and nothing needs embedding again; the old divider points are removed as
-    stale on the next run."""
+    still counts them, so legacy positional point ids of the chunks that remain
+    do not move."""
     from .schema import is_heading_only
     return [(j, chunk, section) for j, (chunk, section) in enumerate(chunk_with_sections(text))
             if not is_heading_only(chunk, section)]
+
+
+def make_chunk_id(rel_path: str, chunk: str, occurrence: int = 0, prefix: str = "") -> str:
+    """Content-addressed deterministic UUIDv5 for a chunk within a file.
+
+    Because the ID hashes `(prefix, rel_path, occurrence, chunk)`, inserting or
+    editing text at the top of a file never shifts the IDs of unchanged chunks
+    further down the file — avoiding cascading re-embeds.
+    """
+    digest = hashlib.sha1(chunk.encode("utf-8", "replace")).hexdigest()[:16]
+    ns_prefix = f"{prefix}::" if prefix else ""
+    key = f"{ns_prefix}{rel_path}::{digest}" if occurrence == 0 else f"{ns_prefix}{rel_path}::{digest}::{occurrence}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+
+
+def _legacy_positional_id(rel_path: str, pos: int, prefix: str = "") -> str:
+    ns_prefix = f"{prefix}::" if prefix else ""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{ns_prefix}{rel_path}::{pos}"))
+
+
+def _assign_chunk_ids(
+    rel_path: str,
+    indexed: list[tuple[int, str, str]],
+    existing: dict[str, str],
+    prefix: str = "",
+) -> list[tuple[str, str, str]]:
+    """Assign `(chunk_id, chunk_text, section)` for each chunk of a file.
+
+    1. Reuses an existing Qdrant point ID whenever its stored text already matches
+       `chunk` (supporting seamless zero-re-embed migration from legacy positional
+       `rel_path::j` IDs).
+    2. If a chunk changed in-place at position `pos` where `legacy_id` exists in
+       `existing` and no other chunk in this file claims `legacy_id`, overwrites
+       `legacy_id` in-place rather than leaving a delete+insert pair.
+    3. Otherwise assigns content-addressed `make_chunk_id`, so inserting or editing
+       at the top of a file never shifts or re-embeds unchanged chunks below.
+    """
+    seen_counts: dict[str, int] = {}
+    pre_items: list[tuple[int, str, str, str, str]] = []
+    matched_existing_ids: set[str] = set()
+
+    for pos, chunk, section in indexed:
+        occ = seen_counts.get(chunk, 0)
+        seen_counts[chunk] = occ + 1
+        content_id = make_chunk_id(rel_path, chunk, occurrence=occ, prefix=prefix)
+        legacy_id = _legacy_positional_id(rel_path, pos, prefix=prefix)
+        if content_id in existing and existing[content_id] == chunk and content_id not in matched_existing_ids:
+            matched_existing_ids.add(content_id)
+        elif legacy_id in existing and existing[legacy_id] == chunk and legacy_id not in matched_existing_ids:
+            matched_existing_ids.add(legacy_id)
+        pre_items.append((pos, chunk, section, content_id, legacy_id))
+
+    assigned: list[tuple[str, str, str]] = []
+    used_ids: set[str] = set()
+
+    for pos, chunk, section, content_id, legacy_id in pre_items:
+        if content_id in existing and existing[content_id] == chunk and content_id not in used_ids:
+            cid = content_id
+        elif legacy_id in existing and existing[legacy_id] == chunk and legacy_id not in used_ids:
+            cid = legacy_id
+        elif (
+            legacy_id in existing
+            and legacy_id not in matched_existing_ids
+            and legacy_id not in used_ids
+        ):
+            cid = legacy_id
+        else:
+            cid = content_id
+
+        used_ids.add(cid)
+        assigned.append((cid, chunk, section))
+
+    return assigned
 
 
 def _mtime_iso(path: Path) -> str:
@@ -327,7 +526,7 @@ async def index_vault(vault: Path = VAULT_PATH, full: bool = False) -> dict[str,
     which on a CPU-only machine took longer than the 15-minute gateway limit."""
     t0 = time.monotonic()
     full = full or os.getenv("INDEX_FULL", "0").strip().lower() in ("1", "true", "yes", "on")
-    await ensure_collection()
+    await ensure_collection(QDRANT_COLLECTION)
 
     notes = [(rel, text, mod, "vault") for rel, text, mod in load_vault(vault)]
     if not notes:
@@ -338,12 +537,14 @@ async def index_vault(vault: Path = VAULT_PATH, full: bool = False) -> dict[str,
         extras[label] = len(found)
         notes += [(f"{label}/{rel}", text, mod, label) for rel, text, mod in found]
 
-    all_chunks: list[str]             = []
+    existing = {} if full else await existing_texts(QDRANT_COLLECTION)
+
+    all_chunks: list[str]              = []
     all_metadata: list[dict[str, Any]] = []
 
     for rel_path, text, modified_at, source in notes:
-        for j, chunk, section in indexable_chunks(text):
-            chunk_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{rel_path}::{j}"))
+        indexed = indexable_chunks(text)
+        for chunk_id, chunk, section in _assign_chunk_ids(rel_path, indexed, existing):
             all_chunks.append(chunk)
             all_metadata.append({
                 "file":        rel_path,
@@ -355,10 +556,10 @@ async def index_vault(vault: Path = VAULT_PATH, full: bool = False) -> dict[str,
                 "source":      source,
             })
 
-    existing = {} if full else await existing_texts(QDRANT_COLLECTION)
     todo = [i for i, meta in enumerate(all_metadata) if existing.get(meta["chunk_id"]) != all_chunks[i]]
+    unchanged = len(all_chunks) - len(todo)
     print(f"[indexer] {len(all_chunks)} chunks from {len(notes)} notes; "
-          f"{len(todo)} new or changed, {len(all_chunks) - len(todo)} unchanged")
+          f"{len(todo)} new or changed, {unchanged} unchanged")
     vectors = await embed_batch([all_chunks[i] for i in todo]) if todo else []
 
     points = [
@@ -370,7 +571,7 @@ async def index_vault(vault: Path = VAULT_PATH, full: bool = False) -> dict[str,
         for i, vec in zip(todo, vectors)
     ]
 
-    # Remove chunks that no longer exist (deleted notes, shortened notes).
+    # Remove chunks that no longer exist (deleted notes, shortened notes, replaced chunks).
     # Guard: a half-synced vault must not wipe the index, so skip removal when
     # this run produces fewer than half as many chunks as are already indexed.
     removed = 0
@@ -387,7 +588,7 @@ async def index_vault(vault: Path = VAULT_PATH, full: bool = False) -> dict[str,
     # Upsert in batches of 256
     batch_size = 256
     for i in range(0, len(points), batch_size):
-        await upsert_points(points[i : i + batch_size])
+        await upsert_points(points[i : i + batch_size], collection=QDRANT_COLLECTION)
         print(f"[indexer] Upserted {min(i + batch_size, len(points))}/{len(points)} points")
 
     # Update the retriever's BM25 corpus for hybrid search (this collection only)
@@ -398,17 +599,29 @@ async def index_vault(vault: Path = VAULT_PATH, full: bool = False) -> dict[str,
     except Exception as exc:
         print(f"[indexer] Warning: could not update BM25 corpus: {exc}")
 
-    _record_run(QDRANT_COLLECTION, len(notes), len(all_chunks), time.monotonic() - t0)
+    duration_s = round(time.monotonic() - t0, 1)
+    _record_run(
+        QDRANT_COLLECTION,
+        len(notes),
+        len(all_chunks),
+        duration_s,
+        chunks_embedded=len(points),
+        chunks_removed=removed,
+        chunks_unchanged=unchanged,
+        full=full,
+    )
 
     return {
-        "status":         "ok",
-        "notes_indexed":  len(notes),
-        "extra_dirs":     extras,
-        "chunks_total":   len(all_chunks),
-        "chunks_embedded": len(points),
-        "chunks_removed": removed,
-        "full":           full,
-        "collection":     QDRANT_COLLECTION,
+        "status":           "ok",
+        "notes_indexed":    len(notes),
+        "extra_dirs":       extras,
+        "chunks_total":     len(all_chunks),
+        "chunks_embedded":  len(points),
+        "chunks_unchanged": unchanged,
+        "chunks_removed":   removed,
+        "duration_s":       duration_s,
+        "full":             full,
+        "collection":       QDRANT_COLLECTION,
     }
 
 
@@ -434,6 +647,7 @@ async def index_wijerco(
     wijerco_path: Path = WIJERCO_PATH,
     dirs: list[str] | None = None,
     collection: str | None = None,
+    full: bool = False,
 ) -> dict[str, Any]:
     """
     Index the WijerCo knowledge base into a dedicated Qdrant collection
@@ -446,21 +660,10 @@ async def index_wijerco(
       ABOUT ME/*.md            — Aaron's voice, company context
     """
     t0 = time.monotonic()
+    full = full or os.getenv("INDEX_FULL", "0").strip().lower() in ("1", "true", "yes", "on")
     dirs = dirs if dirs is not None else _WIJERCO_KB_DIRS
     collection = collection or WIJERCO_COLLECTION
-    # Ensure the collection exists
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(
-            f"{QDRANT_URL}/collections/{collection}", timeout=10.0
-        )
-        if resp.status_code != 200:
-            resp = await client.put(
-                f"{QDRANT_URL}/collections/{collection}",
-                json={"vectors": {"size": VECTOR_DIM, "distance": "Cosine"}},
-                timeout=15.0,
-            )
-            resp.raise_for_status()
-            print(f"[indexer] Created collection '{collection}'.")
+    await ensure_collection(collection)
 
     # Collect all markdown files from target dirs
     all_files: list[tuple[str, str, str]] = []
@@ -471,8 +674,10 @@ async def index_wijerco(
             continue
         for md_file in target.rglob("*.md"):
             try:
+                rel = md_file.relative_to(wijerco_path).as_posix()
+                if any(part in _SKIP_DIRS for part in rel.split("/")[:-1]):
+                    continue
                 text = md_file.read_text(encoding="utf-8", errors="replace")
-                rel  = md_file.relative_to(wijerco_path).as_posix()
                 all_files.append((rel, text, _mtime_iso(md_file)))
             except Exception as exc:
                 print(f"[indexer] Could not read {md_file}: {exc}")
@@ -483,12 +688,14 @@ async def index_wijerco(
             "message": f"No .md files found in WijerCo dirs under {wijerco_path}",
         }
 
-    all_chunks:   list[str]             = []
-    all_metadata: list[dict[str, Any]]  = []
+    existing = {} if full else await existing_texts(collection)
+
+    all_chunks:   list[str]            = []
+    all_metadata: list[dict[str, Any]] = []
 
     for rel_path, text, modified_at in all_files:
-        for j, chunk, section in indexable_chunks(text):
-            chunk_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"wijerco::{rel_path}::{j}"))
+        indexed = indexable_chunks(text)
+        for chunk_id, chunk, section in _assign_chunk_ids(rel_path, indexed, existing, prefix="wijerco"):
             all_chunks.append(chunk)
             all_metadata.append({
                 "file":        rel_path,
@@ -501,13 +708,11 @@ async def index_wijerco(
             })
 
     # Embed only new or changed chunks and remove ones that no longer exist,
-    # as the vault index does. Before 13 Dec 2026 every run embedded every
-    # chunk and nothing was ever removed, so a chunk that went away (a
-    # shortened file, a dropped divider) stayed searchable for good.
-    existing = await existing_texts(collection)
+    # as the vault index does.
     todo = [i for i, meta in enumerate(all_metadata) if existing.get(meta["chunk_id"]) != all_chunks[i]]
+    unchanged = len(all_chunks) - len(todo)
     print(f"[indexer] {len(all_chunks)} WijerCo chunks from {len(all_files)} files; "
-          f"{len(todo)} new or changed, {len(all_chunks) - len(todo)} unchanged")
+          f"{len(todo)} new or changed, {unchanged} unchanged")
     vectors = await embed_batch([all_chunks[i] for i in todo]) if todo else []
 
     points = [
@@ -532,13 +737,7 @@ async def index_wijerco(
 
     batch_size = 256
     for i in range(0, len(points), batch_size):
-        async with httpx.AsyncClient() as client:
-            resp = await client.put(
-                f"{QDRANT_URL}/collections/{collection}/points",
-                json={"points": points[i : i + batch_size]},
-                timeout=60.0,
-            )
-            resp.raise_for_status()
+        await upsert_points(points[i : i + batch_size], collection=collection)
         print(f"[indexer] WijerCo upserted {min(i + batch_size, len(points))}/{len(points)}")
 
     # Also update BM25 corpus for hybrid search on the WijerCo collection
@@ -548,16 +747,30 @@ async def index_wijerco(
     except Exception as exc:
         print(f"[indexer] BM25 update warning: {exc}")
 
-    _record_run(collection, len(all_files), len(all_chunks), time.monotonic() - t0)
+    duration_s = round(time.monotonic() - t0, 1)
+    _record_run(
+        collection,
+        len(all_files),
+        len(all_chunks),
+        duration_s,
+        chunks_embedded=len(points),
+        chunks_removed=removed,
+        chunks_unchanged=unchanged,
+        full=full,
+    )
 
     return {
-        "status":         "ok",
-        "files_indexed":  len(all_files),
-        "chunks_total":   len(all_chunks),
-        "chunks_embedded": len(points),
-        "chunks_removed": removed,
-        "collection":     collection,
-        "wijerco_path":   str(wijerco_path),
+        "status":           "ok",
+        "files_indexed":    len(all_files),
+        "notes_indexed":    len(all_files),
+        "chunks_total":     len(all_chunks),
+        "chunks_embedded":  len(points),
+        "chunks_unchanged": unchanged,
+        "chunks_removed":   removed,
+        "duration_s":       duration_s,
+        "full":             full,
+        "collection":       collection,
+        "wijerco_path":     str(wijerco_path),
     }
 
 
@@ -579,6 +792,8 @@ class IndexRequest(BaseModel):
 
 class WijerCoIndexRequest(BaseModel):
     wijerco_path: str = str(WIJERCO_PATH)
+    full: bool = False
+    include_agents: bool = True
 
 
 @app.post("/index")
@@ -589,14 +804,36 @@ async def trigger_index(req: IndexRequest):
 
 @app.post("/index/wijerco")
 async def trigger_wijerco_index(req: WijerCoIndexRequest):
-    """Index the WijerCo knowledge base into the wijerco_knowledge collection."""
-    result = await index_wijerco(Path(req.wijerco_path))
-    return result
+    """Index the WijerCo knowledge base into `wijerco_knowledge` AND the agent
+    role definitions (`_WIJERCO_AGENT_DIRS`) into `wijerco_agents`, matching
+    `python -m rag.indexer --wijerco`."""
+    root = Path(req.wijerco_path)
+    kb = await index_wijerco(
+        root,
+        dirs=_WIJERCO_KB_DIRS,
+        collection=WIJERCO_COLLECTION,
+        full=req.full,
+    )
+    if req.include_agents and any((root / d).exists() for d in _WIJERCO_AGENT_DIRS):
+        agents = await index_wijerco(
+            root,
+            dirs=_WIJERCO_AGENT_DIRS,
+            collection=WIJERCO_AGENTS_COLLECTION,
+            full=req.full,
+        )
+        kb["agents"] = agents
+    return kb
+
+
+@app.get("/index/status")
+def index_status():
+    """Return latest recorded index-run delta stats per collection."""
+    return {"status": "ok", "runs": last_index_runs()}
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "indexer"}
+    return {"status": "ok", "service": "indexer", "runs": last_index_runs()}
 
 
 @app.get("/health/deep")
@@ -620,6 +857,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Obsidian Vault Indexer")
     parser.add_argument("--vault", default=str(VAULT_PATH), help="Path to Obsidian vault")
     parser.add_argument("--wijerco", action="store_true", help="Index WijerCo KB instead of vault")
+    parser.add_argument("--full", action="store_true", help="Re-embed all chunks")
     parser.add_argument("--serve", action="store_true", help="Run as FastAPI service")
     args = parser.parse_args()
 
@@ -627,10 +865,10 @@ if __name__ == "__main__":
         uvicorn.run("rag.indexer:app", host=bind_host(), port=PORT, reload=False)
     elif args.wijerco:
         async def _index_wijerco_all():
-            kb = await index_wijerco(dirs=_WIJERCO_KB_DIRS, collection=WIJERCO_COLLECTION)
+            kb = await index_wijerco(dirs=_WIJERCO_KB_DIRS, collection=WIJERCO_COLLECTION, full=args.full)
             print(f"[indexer] KB -> {kb}")
-            agents = await index_wijerco(dirs=_WIJERCO_AGENT_DIRS, collection=WIJERCO_AGENTS_COLLECTION)
+            agents = await index_wijerco(dirs=_WIJERCO_AGENT_DIRS, collection=WIJERCO_AGENTS_COLLECTION, full=args.full)
             print(f"[indexer] Agents -> {agents}")
         asyncio.run(_index_wijerco_all())
     else:
-        asyncio.run(index_vault(Path(args.vault)))
+        asyncio.run(index_vault(Path(args.vault), full=args.full))

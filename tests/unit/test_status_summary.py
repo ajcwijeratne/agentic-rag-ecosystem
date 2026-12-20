@@ -65,6 +65,22 @@ def test_summary_shapes_everything_the_phone_needs(monkeypatch):
     assert d["spend"] == {"today_usd": 0.0123, "calls_today": 7}
     assert d["queue"] == {"gates": 1, "proposals": 2, "total": 3}
     assert d["outputs"] == {"drafting": 1}
+    assert isinstance(d["local_only"], bool)
+    assert isinstance(d["local_model"], str) and d["local_model"]
+
+
+def test_summary_exposes_local_only_and_dynamic_local_model(monkeypatch):
+    _stub(monkeypatch)
+    monkeypatch.setenv("LLM_LOCAL_ONLY", "1")
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen3:8b")
+    d = _client().get("/status/summary").json()
+    assert d["local_only"] is True
+    assert d["local_model"] == "qwen3:8b"
+    monkeypatch.setenv("LLM_LOCAL_ONLY", "0")
+    monkeypatch.setenv("OLLAMA_MODEL", "llama3")
+    d2 = _client().get("/status/summary").json()
+    assert d2["local_only"] is False
+    assert d2["local_model"] == "llama3"
 
 
 def test_a_failing_check_greys_its_row_only(monkeypatch):

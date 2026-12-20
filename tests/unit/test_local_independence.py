@@ -41,6 +41,35 @@ def test_local_model_follows_env(monkeypatch):
     assert spec.capabilities == {"summary", "advisory", "creative"}
 
 
+def test_local_model_updates_dynamically_at_runtime_without_reload(monkeypatch):
+    import orchestrator.llm_registry as reg
+    spec = reg.MODELS["ollama/llama3"]
+    monkeypatch.setenv("OLLAMA_MODEL", "gemma3:12b")
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "32768")
+    assert spec.model_id == "gemma3:12b"
+    assert spec.label == "gemma3:12b (local)"
+    assert spec.context_window == 32768
+    monkeypatch.setenv("OLLAMA_MODEL", "llama3")
+    assert spec.model_id == "llama3"
+    assert spec.label == "Llama 3 8B (local)"
+
+
+def test_deprecated_gpt4o_aliases_route_cleanly_to_gpt41(monkeypatch):
+    import orchestrator.llm_registry as reg
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-a-real-looking-key-000000")
+    monkeypatch.setenv("LLM_LOCAL_ONLY", "0")
+    assert "openai/gpt-4.1" in reg.MODELS
+    assert "openai/gpt-4.1-mini" in reg.MODELS
+    assert reg.MODELS["openai/gpt-4o"].deprecated is True
+    assert reg.MODELS["openai/gpt-4o"].model_id == "gpt-4.1"
+    assert reg.MODELS["openai/gpt-4o-mini"].deprecated is True
+    assert reg.MODELS["openai/gpt-4o-mini"].model_id == "gpt-4.1-mini"
+    # Automatic routing skips deprecated aliases in favour of current models
+    avail = reg.available_models()
+    assert "openai/gpt-4.1" in avail and "openai/gpt-4.1-mini" in avail
+    assert "openai/gpt-4o" not in avail and "openai/gpt-4o-mini" not in avail
+
+
 def test_bad_env_values_fall_back(monkeypatch):
     monkeypatch.setenv("OLLAMA_NUM_CTX", "lots")
     monkeypatch.setenv("OLLAMA_CAPABILITIES", "nonsense")

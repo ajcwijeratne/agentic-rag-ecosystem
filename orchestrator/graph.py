@@ -62,11 +62,14 @@ async def _fetch_agent(name: str, base: str, query: str) -> tuple[str, list[dict
     Returns (name, chunks, error_or_None, latency_ms)."""
     import time
     t0 = time.perf_counter()
+    api_key = os.getenv("API_KEY", "").strip()
+    headers = {"X-API-Key": api_key} if api_key else {}
     try:
         async with httpx.AsyncClient() as client:
             resp = await client.post(
                 f"{base}/retrieve",
                 json={"query": query, "top_k": int(os.getenv("RAG_RETRIEVE_TOP_K", "12"))},
+                headers=headers,
                 timeout=15.0,
             )
         resp.raise_for_status()
@@ -122,16 +125,29 @@ async def gather_agents(query: str, timeout: float | None = None,
     if timeout is None:
         await asyncio.gather(*tasks)
         done, pending = set(tasks), set()
+        task_deadlines: dict[asyncio.Task, float] = {}
     else:
         essential_tasks = {t for t, name in tasks.items() if name in essential}
         optional_tasks = set(tasks) - essential_tasks
+        task_deadlines = {
+            t: (essential_timeout if t in essential_tasks else timeout)
+            for t in tasks
+        }
 
-        # Optional agents get the short deadline; essential ones get long enough
-        # that they are effectively always waited for.
-        done_opt, pend_opt = (await asyncio.wait(optional_tasks, timeout=timeout)
-                              if optional_tasks else (set(), set()))
-        done_ess, pend_ess = (await asyncio.wait(essential_tasks, timeout=essential_timeout)
-                              if essential_tasks else (set(), set()))
+        async def _wait_group(group: set[asyncio.Task], deadline: float) -> tuple[set[asyncio.Task], set[asyncio.Task]]:
+            if not group:
+                return set(), set()
+            d, p = await asyncio.wait(group, timeout=deadline)
+            for t in p:
+                t.cancel()
+            return d, p
+
+        # Wait on optional and essential groups concurrently so worst-case wall
+        # time is max(timeout, essential_timeout), never timeout + essential_timeout.
+        (done_opt, pend_opt), (done_ess, pend_ess) = await asyncio.gather(
+            _wait_group(optional_tasks, timeout),
+            _wait_group(essential_tasks, essential_timeout),
+        )
         done, pending = done_opt | done_ess, pend_opt | pend_ess
 
     results = []
@@ -144,7 +160,8 @@ async def gather_agents(query: str, timeout: float | None = None,
     for task in pending:
         task.cancel()
         name = tasks[task]
-        results.append((name, [], f"[{name}] timed out after {timeout}s", (timeout or 0) * 1000))
+        dl = task_deadlines.get(task, timeout or 0)
+        results.append((name, [], f"[{name}] timed out after {dl}s", dl * 1000))
 
     return results
 

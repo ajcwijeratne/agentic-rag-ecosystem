@@ -91,6 +91,22 @@ _MIN_TIER: dict[str, int] = {
 }
 
 
+_SIGNAL_RE_CACHE: dict[str, "re.Pattern[str]"] = {}
+
+
+def _signal_re(signal: str) -> "re.Pattern[str]":
+    """Whole-word match for a signal phrase (aligning with classifier.py).
+
+    Prevents substring collisions such as 'search' inside 'research',
+    'plan' inside 'explanation' / 'planet', or 'class' inside 'classification'.
+    """
+    rx = _SIGNAL_RE_CACHE.get(signal)
+    if rx is None:
+        rx = re.compile(r"\b" + re.escape(signal) + r"\b")
+        _SIGNAL_RE_CACHE[signal] = rx
+    return rx
+
+
 def classify_task(query: str, input_tokens: int = 0) -> str:
     """Return the primary task type for a query string."""
     # Long document override
@@ -98,14 +114,20 @@ def classify_task(query: str, input_tokens: int = 0) -> str:
         return "long_context"
 
     q = query.lower()
+    best_task: str | None = None
+    best_score = 0.0
     for task_type, signals in _TASK_SIGNALS:
         if not signals:
             continue
-        if any(s in q for s in signals):
-            return task_type
+        score = 0.0
+        for s in signals:
+            if _signal_re(s).search(q):
+                score += 1.0 + 0.5 * s.count(" ")
+        if score > best_score:
+            best_score = score
+            best_task = task_type
 
-    # Default
-    return "advisory"
+    return best_task or "advisory"
 
 
 def rough_token_count(text: str) -> int:

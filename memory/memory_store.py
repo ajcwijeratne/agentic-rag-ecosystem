@@ -76,7 +76,7 @@ class MemoryStore:
         await self.ensure_collection()
 
         from rag.embedder import embed_text
-        vector = await embed_text(f"{entity}: {content}")
+        vector = await embed_text(f"{entity}: {content}", task_type="search_document")
         entry_id = str(uuid.uuid4())
 
         async with httpx.AsyncClient() as client:
