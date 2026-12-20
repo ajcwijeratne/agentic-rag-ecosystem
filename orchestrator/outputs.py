@@ -366,6 +366,26 @@ def _stream(user_message: str, system: str, history: list[dict]):
     )
 
 
+def _agentic(user_message: str, system: str, tools: tuple[str, ...]):
+    """Tool-loop events for a concierge task (web search). Seam for tests."""
+    from .agent_executor import run_agentic_turn
+
+    return run_agentic_turn(
+        user_message=user_message, system_prompt=system, history=[],
+        force_model_key=OUTPUTS_MODEL_KEY or None, autonomous=True,
+        cost_task_type="concierge", tool_names=tools,
+    )
+
+
+_TOOL_SAYS = {"web_search": "Searching", "fetch_page": "Reading"}
+
+
+def _activity_line(ev: dict[str, Any]) -> str:
+    args = ev.get("args") or {}
+    what = args.get("query") or args.get("url") or ""
+    return f"- {_TOOL_SAYS.get(ev.get('tool'), 'Using ' + str(ev.get('tool')))}: {str(what)[:140]}"
+
+
 def _department(text: str) -> str:
     try:
         from .wijerco_router import classify_intent
@@ -408,6 +428,8 @@ class DraftJob:
     listeners: list[asyncio.Queue] = field(default_factory=list)
     stop_requested: bool = False
     extra: dict[str, Any] = field(default_factory=dict)   # e.g. the Daily Planner task it came from
+    tools: tuple[str, ...] = ()       # set: a concierge task, drafted with these tools (web search)
+    playbook: str = ""                # its concierge playbook
 
     @property
     def running(self) -> bool:
@@ -469,6 +491,9 @@ class DraftJob:
         last_save = last_delta = time.monotonic()
         pending = ""
         try:
+            if self.tools:
+                await self._run_with_tools()
+                return
             self.department = _department(self.req.request)
             context = await _retrieve(self.req.request)
             system = _system_prompt(self.req, self.department, context)
@@ -513,6 +538,51 @@ class DraftJob:
             self.emit(self.end_event())
             self.listeners.clear()
 
+    async def _run_with_tools(self) -> None:
+        """A concierge task: the tool loop searches, then writes the note.
+
+        The loop returns the document at the end, not token by token, so the
+        note shows what it is doing meanwhile (searches and pages read). The
+        finished document replaces that, with the activity kept at the foot
+        as the sources trail. Called inside run(), which handles stop, errors
+        and the final save.
+        """
+        from . import concierge
+
+        self.department = "concierge"
+        context = await _retrieve(self.req.request)
+        prof, filled = concierge.profile()
+        system = concierge.system_prompt(self.playbook, prof, filled, context, *self.req.words)
+        activity: list[str] = []
+        answer = ""
+        head = f"# {self.req.title}\n\n_Working on it. Apex is searching the web for this task._\n\n"
+
+        def show() -> None:
+            self.content = head + "\n".join(activity) + "\n"
+            self.emit({"type": "doc_delta", "id": self.id, "text": self.content, "replay": True})
+            self.save()
+
+        show()
+        async for ev in _agentic(self.req.request, system, self.tools):
+            kind = ev.get("type")
+            if kind == "tool_call":
+                activity.append(_activity_line(ev))
+                show()
+            elif kind == "token" and not ev.get("done"):
+                answer += str(ev.get("token") or "")
+            elif kind == "end" or ev.get("done"):
+                self.model = ev.get("model_key", "") or ev.get("model_label", "") or self.model
+                self.cost_usd = float(ev.get("cost_usd", 0.0) or 0.0)
+        body = tidy(answer)
+        if not body.strip() or body.lstrip().startswith("[tool-agent error"):
+            raise RuntimeError(body.strip()[:300] or "The model returned nothing.")
+        if activity:
+            body = body.rstrip() + "\n\n---\n\n<details><summary>What Apex looked up</summary>\n\n" \
+                + "\n".join(activity) + "\n\n</details>\n"
+        self.content = body
+        self.emit({"type": "doc_delta", "id": self.id, "text": self.content, "replay": True})
+        self.status = "draft"
+
 
 def tidy(text: str) -> str:
     """Strip what models add around a document despite being told not to."""
@@ -545,14 +615,17 @@ def running_count() -> int:
 
 
 def start(req: DocRequest, source: str = "chat", session_id: str = "",
-          extra: dict[str, Any] | None = None) -> DraftJob:
-    """Create the note and start drafting into it in the background."""
+          extra: dict[str, Any] | None = None, tools: tuple[str, ...] = (),
+          playbook: str = "") -> DraftJob:
+    """Create the note and start drafting into it in the background.
+    With tools, the draft runs through the tool loop (a concierge task)."""
     _prune()
     if running_count() >= OUTPUTS_MAX_RUNNING:
         raise HTTPException(status_code=429, detail="Already drafting; wait for one to finish or stop it.")
     oid = new_id(req.title)
     job = DraftJob(id=oid, req=req, source=source, session_id=session_id,
-                   created=datetime.now().isoformat(timespec="seconds"), extra=dict(extra or {}))
+                   created=datetime.now().isoformat(timespec="seconds"), extra=dict(extra or {}),
+                   tools=tuple(tools), playbook=playbook)
     _JOBS[oid] = job
     job.save()                                   # the file exists before the first token
     job.task = asyncio.create_task(job.run())

@@ -1,0 +1,116 @@
+# Task concierge playbooks (orchestrator/concierge.py)
+#
+# When a Today task is started (the Start button, or the 7 am daily run) and
+# its words match a playbook below, Apex does the task with web search instead
+# of writing a work-up: it plans, looks things up, and saves the result as one
+# Outputs note. A task tagged #concierge or #life gets the general playbook.
+#
+# Matching is deliberately narrow so work tasks ("book a meeting", "renew the
+# contract") keep their normal draft. Tag a task #concierge for anything else,
+# or #nooutput to leave it alone.
+#
+# Add a playbook by copying one below. Fields:
+#   label     shown on the note
+#   match     words or phrases; any one found in the task picks this playbook
+#   words     [least, most] words to aim for
+#   deliver   what the note must contain, in plain words
+#
+# Every playbook is drafts and research only. Apex never buys, books, pays,
+# sends or signs anything; the note ends with what Aaron does next.
+
+playbooks:
+
+  meal_prep:
+    label: Weekly food prep
+    match: [food prep, meal prep, meal plan, meal planning, menu for the week, weekly menu,
+            dinners for the week, lunches for the week, grocery, groceries, shopping list, food shop]
+    words: [700, 1500]
+    deliver: |
+      A plan for the coming week's food, ready to shop for and cook.
+      ## Menu: a table with one row per day (Monday to Sunday) and columns for
+         lunch and dinner. Name each dish and link the recipe you used.
+      ## Shopping list: one combined list for the whole week, grouped by
+         supermarket section (fruit and veg, meat and fish, dairy, pantry,
+         frozen, other). Give quantities and add up repeats across recipes.
+         Leave out pantry staples the profile says are always in stock, and put
+         a short "check you have" list under it instead.
+      ## Prep plan: what to cook or chop on the prep day, in order, with rough
+         times, so the week's lunches and dinners are mostly ready.
+      ## Estimated cost: a rough total, saying which shop's prices you used.
+      Search the web for recipes that fit the profile (household size, diet,
+      dislikes, time to cook, budget). Prefer recipes that share ingredients,
+      to cut waste. Read the recipe page when you need its ingredient list.
+
+  purchase:
+    label: Buying something
+    match: [buy a, buy an, buy new, buy some, shop for, replace the, new laptop, new phone,
+            new tv, new fridge, new washing machine, new mattress]
+    words: [400, 900]
+    deliver: |
+      A short buying guide so Aaron can decide in five minutes.
+      ## Recommendation: the one to buy and why, in two or three sentences.
+      ## Options: a table of three to five options with price, where to buy
+         (Australian retailers), link, and the main trade-off.
+      ## Check before buying: sizes, compatibility, warranty, delivery time.
+      Never buy or order anything.
+
+  gift:
+    label: Gift ideas
+    match: [gift, present for, birthday for, christmas present, anniversary]
+    words: [300, 800]
+    deliver: |
+      ## Shortlist: five gift ideas in a table with price, where to buy
+         (Australian shops, with links) and why it suits the person.
+      ## Pick: the best one, and the latest date to order for on-time delivery.
+      Use what the profile and the vault say about the person.
+
+  booking:
+    label: Booking or appointment
+    match: [dentist, doctor, gp appointment, haircut, barber, physio, massage, optometrist,
+            mechanic, car service, service the car, plumber, electrician, vet, tradie]
+    words: [300, 800]
+    deliver: |
+      ## Options: three providers near Aaron in a table with address, phone,
+         hours, rating if shown, price if shown, and the booking link.
+      ## Best fit: which to try first and why.
+      ## To book: what to say or have ready (a short phone script or the form
+         details), and the times in Aaron's week that look free if the
+         context shows them.
+      Never book anything: Aaron confirms the booking himself.
+
+  trip:
+    label: Trip or outing
+    match: [holiday, weekend away, getaway, family trip, itinerary, day out, date night,
+            things to do, outing, school holidays]
+    words: [500, 1200]
+    deliver: |
+      ## Plan: a day-by-day (or hour-by-hour for a day out) itinerary.
+      ## Where to stay or eat: a few options with price range and links.
+      ## Getting there: options with rough cost and time.
+      ## Bookings needed: a checklist of what Aaron must book, with links.
+      Check opening hours, seasonal closures and events for the actual dates.
+
+  household:
+    label: Household admin
+    match: [home insurance, car insurance, health insurance, electricity, energy plan,
+            internet plan, phone plan, car rego, council rates, cleaner, gardener, declutter,
+            clean out the]
+    words: [400, 900]
+    deliver: |
+      ## What needs doing: the task in plain steps, with any deadline.
+      ## Options or offers: where there is a choice (a plan, a provider), a
+         comparison table with prices and links.
+      ## Next step: the one thing Aaron does now, with the link or number.
+      Never sign up, switch, pay or cancel anything.
+
+  general:
+    label: Life task
+    match: []
+    words: [400, 1000]
+    deliver: |
+      Do as much of the task as research and planning allow, so Aaron is left
+      with the decisions and the doing, not the legwork.
+      ## Result: the thing the task asks for (a plan, a list, a choice, a
+         schedule), made as complete as you can.
+      ## Sources: the pages you used.
+      ## Next steps: what Aaron does now, smallest first, with links.

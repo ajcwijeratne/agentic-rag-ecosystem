@@ -25,6 +25,12 @@ What a task gets:
   * Otherwise a short work-up: what done looks like, what the vault already
     says, open questions, first steps, and any text he can use as is.
 
+Life tasks (20 Dec 2026): a task that matches a playbook in
+config/concierge.yaml ("weekly food prep", a gift, a booking, a trip), or is
+tagged #concierge, is done rather than written up: concierge.py runs it
+through the tool loop with web search, and the note holds the result (a menu
+and shopping list, a shortlist with prices and links). Still drafts only.
+
 What is left alone:
   * tasks tagged #nooutput or #manual (Aaron's opt-out, per task)
   * #wispr/check items, which are not yet confirmed as his
@@ -225,7 +231,24 @@ def request_for(task: dict[str, Any], kind: str) -> str:
     )
 
 
+def playbook_for(task: dict[str, Any]) -> str | None:
+    """The concierge playbook when this is a life task (concierge.py), else None.
+    A calendar event keeps its meeting prep."""
+    if task.get("source") == "calendar":
+        return None
+    from . import concierge
+
+    return concierge.match(task)
+
+
 def doc_request(task: dict[str, Any]) -> outputs.DocRequest:
+    pb = playbook_for(task)
+    if pb:
+        from . import concierge
+
+        return outputs.DocRequest(kind="concierge", title=outputs.title_from(task["text"]),
+                                  request=concierge.request_for(task, pb, date.today().isoformat()),
+                                  words=concierge.words(pb))
     kind = "prep" if task.get("source") == "calendar" else kind_for(task["text"])
     words = outputs.KINDS[kind]["words"] if kind in outputs.KINDS else (250, 600)
     title = task["text"] if kind != "prep" else f"Prep for {task['text']}"
@@ -253,11 +276,20 @@ def _trim(ledger: dict[str, Any]) -> dict[str, Any]:
 
 
 def start(task: dict[str, Any], source: str = SOURCE) -> outputs.DraftJob:
-    """Create the task's output note and start drafting it in the background."""
-    return outputs.start(doc_request(task), source=source, extra={
+    """Create the task's output note and start drafting it in the background.
+    A life task (a concierge playbook matches) is done with web search."""
+    pb = playbook_for(task)
+    extra = {
         "task": task["text"], "task_note": task.get("path", ""), "task_key": task_key(task),
         "task_source": task.get("source") or "planner", "task_due": task.get("due") or "",
-    })
+    }
+    if pb:
+        from . import concierge
+
+        extra["playbook"] = pb
+        return outputs.start(doc_request(task), source=source, extra=extra,
+                             tools=concierge.TOOLS, playbook=pb)
+    return outputs.start(doc_request(task), source=source, extra=extra)
 
 
 async def draft(task: dict[str, Any]) -> outputs.DraftJob:
@@ -343,6 +375,7 @@ class TaskIn(BaseModel):
     location: str = ""
     counterparty: str = ""
     record_id: str = ""
+    raw: str = Field("", max_length=600)   # the task line, for its tags (#concierge)
 
 
 class StartIn(BaseModel):
@@ -389,3 +422,14 @@ async def task_outputs_start(body: StartIn) -> dict:
             return {"key": key, "started": False, "output": have}
     job = start(task, source="today")
     return {"key": key, "started": True, "output": job.start_event()}
+
+
+@router.get("/task-outputs/web-check", dependencies=[Depends(require_admin)])
+async def task_outputs_web_check(q: str = "weather Melbourne today") -> dict:
+    """Is web search working for the concierge? Runs one search and says which backend answered."""
+    from . import web
+
+    got = await web.search(q, 3)
+    return {"ok": bool(got.get("results")), "backend": got.get("backend", ""),
+            "results": len(got.get("results") or []), "error": got.get("error", ""),
+            "first": (got.get("results") or [{}])[0].get("title", "")}
