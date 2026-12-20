@@ -202,7 +202,12 @@ def request_for(task: dict[str, Any], kind: str) -> str:
         when.append(f"{task['prio'].lower()} priority")
     meta = f" ({', '.join(when)})" if when else ""
     src = task.get("source") or ""
-    if src == "calendar":
+    if src == "calendar" and task.get("calendar_as") == "task":
+        at = " ".join(x for x in (task.get("date") or "", task.get("time") or "") if x)
+        head = (f"Aaron has set aside time for this on his calendar{(' for ' + at) if at else ''}. "
+                f"It is a task for him, not a meeting:\n\n  {task['text']}\n\n")
+        src = "task"
+    elif src == "calendar":
         at = " ".join(x for x in (task.get("date") or "", task.get("time") or "") if x)
         where = f", {task['location']}" if task.get("location") else ""
         head = (f"This meeting is on Aaron's calendar{(' for ' + at) if at else ''}{where}:\n\n"
@@ -216,7 +221,9 @@ def request_for(task: dict[str, Any], kind: str) -> str:
             "## After the meeting: likely follow-ups.\n"
             "Mark anything you cannot confirm as [To confirm: ...]. It is a draft only: nothing is sent or booked."
         )
-    if src == "email":
+    if src == "task":
+        pass
+    elif src == "email":
         who = f" to {task['counterparty']}" if task.get("counterparty") else ""
         head = (f"Aaron owes this{who}{meta}, from a commitment found in his email:\n\n  {task['text']}\n\n")
     else:
@@ -239,15 +246,39 @@ def request_for(task: dict[str, Any], kind: str) -> str:
 
 def playbook_for(task: dict[str, Any]) -> str | None:
     """The concierge playbook when this is a life task (concierge.py), else None.
-    A calendar event keeps its meeting prep."""
-    if task.get("source") == "calendar":
+    A calendar event counts only when it is a task, not a meeting (plan())."""
+    if task.get("source") == "calendar" and task.get("calendar_as") != "task":
         return None
     from . import concierge
 
     return concierge.match(task)
 
 
+def plan(task: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """For a calendar event, decide task or meeting (meeting_prep.decide, Aaron's
+    rules of 20 Dec 2026) and gather a meeting's notes and emails. Returns the
+    task, marked with calendar_as, and the extra context for the draft."""
+    if task.get("source") != "calendar" or task.get("calendar_as"):
+        return task, list(task.get("_context") or [])
+    from . import meeting_prep
+
+    info = meeting_prep.event_info(task)
+    kind = meeting_prep.decide(task, info)
+    task = {**task, "calendar_as": kind}
+    if kind == meeting_prep.TASK:
+        return task, []
+    try:
+        found = meeting_prep.context_for(task, info)
+    except Exception as exc:  # noqa: BLE001 — prep without them rather than fail
+        logger.info("task outputs: meeting context failed: %s", exc)
+        found = []
+    task["_prep_request"] = meeting_prep.request_for(task, info, kind, found)
+    return task, found
+
+
 def doc_request(task: dict[str, Any]) -> outputs.DocRequest:
+    if task.get("source") == "calendar" and not task.get("calendar_as"):
+        task, _ = plan(task)
     pb = playbook_for(task)
     if pb:
         from . import concierge
@@ -255,11 +286,12 @@ def doc_request(task: dict[str, Any]) -> outputs.DocRequest:
         return outputs.DocRequest(kind="concierge", title=outputs.title_from(task["text"]),
                                   request=concierge.request_for(task, pb, date.today().isoformat()),
                                   words=concierge.words(pb))
-    kind = "prep" if task.get("source") == "calendar" else kind_for(task["text"])
+    meeting = task.get("source") == "calendar" and task.get("calendar_as") != "task"
+    kind = "prep" if meeting else kind_for(task["text"])
     words = outputs.KINDS[kind]["words"] if kind in outputs.KINDS else (250, 600)
     title = task["text"] if kind != "prep" else f"Prep for {task['text']}"
     return outputs.DocRequest(kind=kind, title=outputs.title_from(title),
-                              request=request_for(task, kind), words=words)
+                              request=task.get("_prep_request") or request_for(task, kind), words=words)
 
 
 # ---------------------------------------------------------------------------
@@ -283,19 +315,25 @@ def _trim(ledger: dict[str, Any]) -> dict[str, Any]:
 
 def start(task: dict[str, Any], source: str = SOURCE) -> outputs.DraftJob:
     """Create the task's output note and start drafting it in the background.
-    A life task (a concierge playbook matches) is done with web search."""
+    A life task (a concierge playbook matches) is done with web search; a
+    calendar event is a task or a meeting by plan()."""
+    key = task_key(task)
+    task, context = plan(task)
     pb = playbook_for(task)
     extra = {
-        "task": task["text"], "task_note": task.get("path", ""), "task_key": task_key(task),
+        "task": task["text"], "task_note": task.get("path", ""), "task_key": key,
         "task_source": task.get("source") or "planner", "task_due": task.get("due") or "",
     }
+    if task.get("calendar_as"):
+        extra["calendar_as"] = task["calendar_as"]
+        extra["prep_sources"] = len(context)
     if pb:
         from . import concierge
 
         extra["playbook"] = pb
         return outputs.start(doc_request(task), source=source, extra=extra,
                              tools=concierge.TOOLS, playbook=pb)
-    return outputs.start(doc_request(task), source=source, extra=extra)
+    return outputs.start(doc_request(task), source=source, extra=extra, context=context)
 
 
 async def draft(task: dict[str, Any]) -> outputs.DraftJob:
