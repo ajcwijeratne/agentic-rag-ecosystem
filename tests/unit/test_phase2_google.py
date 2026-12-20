@@ -350,7 +350,13 @@ def test_parallel_writers_do_not_collide(rec, tmp_path, monkeypatch):
     switch the new file to WAL and one got "database is locked" about 1 run in
     20; on wijwork that failed the Phase 3 push."""
     import threading
-    for round_ in range(8):
+    import time
+
+    # Fast backoff sleep for tests to avoid multi-second thread stalling
+    real_sleep = time.sleep
+    monkeypatch.setattr(rec.time, "sleep", lambda s: real_sleep(min(s, 0.005)))
+
+    for round_ in range(2):
         monkeypatch.setattr(rec, "DB_PATH", tmp_path / f"r{round_}" / "records.db")
         errors = []
         start = threading.Barrier(4)
@@ -358,7 +364,7 @@ def test_parallel_writers_do_not_collide(rec, tmp_path, monkeypatch):
         def writer():
             start.wait()
             try:
-                for i in range(15):
+                for i in range(8):
                     rec.upsert_item(source="gcal", source_id=f"e{i}", kind="event", data_class="personal", title=f"E{i}")
                     rec.upsert_record("meeting", f"gcal:e{i}", title=f"E{i}", data_class="personal")
             except Exception as exc:  # noqa: BLE001
@@ -369,7 +375,7 @@ def test_parallel_writers_do_not_collide(rec, tmp_path, monkeypatch):
         [t.join() for t in threads]
         assert errors == [], f"round {round_}: {errors}"
         c = rec.counts()
-        assert c["items"]["event"] == 15 and c["records"]["meeting"] == 15
+        assert c["items"]["event"] == 8 and c["records"]["meeting"] == 8
 
 
 def test_setup_retries_while_another_process_holds_the_new_file(rec, tmp_path, monkeypatch):

@@ -12,7 +12,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - uses: actions/setup-node@v4
         with:
@@ -26,7 +26,32 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Python compile sweep
-        run: python -m compileall common orchestrator media memory rag agents channels mcp_server
+        run: python -m compileall common orchestrator media memory rag agents channels mcp_server constitution harness notifications publishers gpu_workers scripts sector-intel workforce
+
+      - name: PowerShell syntax validation
+        shell: pwsh
+        run: |
+          $errors = @()
+          Get-ChildItem -Path scripts/*.ps1, deploy/*.ps1 | ForEach-Object {
+              $tokens = $null
+              $parseErrors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+              if ($parseErrors -and $parseErrors.Count -gt 0) {
+                  foreach ($err in $parseErrors) {
+                      $errors += "$($_.Name): line $($err.Extent.StartLineNumber): $($err.Message)"
+                  }
+              }
+          }
+          if ($errors.Count -gt 0) {
+              Write-Error ($errors -join "`n")
+              exit 1
+          }
+          Write-Host "All PowerShell scripts parsed cleanly."
+
+      - name: Ruff syntax and fatal error lint
+        run: |
+          pip install ruff
+          ruff check --select E9,F63,F7,F82 .
 
       - name: Unit tests
         env:
@@ -54,6 +79,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

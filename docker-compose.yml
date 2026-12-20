@@ -23,12 +23,12 @@ services:
   # API: http://localhost:6333
   # ---------------------------------------------------------------------------
   qdrant:
-    image: qdrant/qdrant:latest
+    image: ${QDRANT_IMAGE:-qdrant/qdrant:v1.12.5}
     container_name: qdrant
     restart: unless-stopped
     ports:
-      - "6333:6333"
-      - "6334:6334"      # gRPC
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"      # gRPC
     volumes:
       - qdrant_storage:/qdrant/storage
     environment:
@@ -57,11 +57,11 @@ services:
   #   docker exec ollama ollama pull nomic-embed-text
   # ---------------------------------------------------------------------------
   ollama:
-    image: ollama/ollama:latest
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.4}
     container_name: ollama
     restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_models:/root/.ollama
     networks:
@@ -88,11 +88,11 @@ services:
   # UI: http://localhost:5678
   # ---------------------------------------------------------------------------
   n8n:
-    image: n8nio/n8n:latest
+    image: ${N8N_IMAGE:-n8nio/n8n:1.72.1}
     container_name: n8n
     restart: unless-stopped
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     volumes:
       - n8n_data:/home/node/.n8n
       - ./n8n/workflows:/home/node/.n8n/workflows
@@ -115,6 +115,12 @@ services:
       - N8N_LOG_LEVEL=info
     networks:
       - rag-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
     depends_on:
       - qdrant
 
@@ -123,11 +129,11 @@ services:
   # UI: http://localhost:8080
   # ---------------------------------------------------------------------------
   searxng:
-    image: searxng/searxng:latest
+    image: ${SEARXNG_IMAGE:-searxng/searxng:2024.12.16-56ff5ae40}
     container_name: searxng
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - searxng_config:/etc/searxng
       - ./config/searxng-settings.yml:/etc/searxng/settings.yml:ro
@@ -136,6 +142,12 @@ services:
       - SEARXNG_SECRET_KEY=${SEARXNG_SECRET_KEY:?SEARXNG_SECRET_KEY must be set in .env (no default)}
     networks:
       - rag-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
     cap_drop:
       - ALL
     cap_add:

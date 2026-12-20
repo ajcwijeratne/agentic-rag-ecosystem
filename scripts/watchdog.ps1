@@ -26,6 +26,23 @@ $StateDir = Join-Path $env:TEMP "rag-watchdog"
 New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 New-Item -ItemType Directory -Force -Path "logs" | Out-Null
 
+function Import-Env {
+    $envFile = Join-Path $ProjectRoot ".env"
+    if (Test-Path $envFile) {
+        Get-Content $envFile | ForEach-Object {
+            if ($_ -match '^\s*([^#][^=]+)=(.*)$') {
+                $key = $matches[1].Trim()
+                # Match python-dotenv semantics: an inline comment is not part of
+                # the value. Without this, APPRISE_EXTRA_URLS="# ..." becomes a
+                # collection of invalid notification URLs.
+                $val = ($matches[2] -split '#', 2)[0].Trim().Trim('"').Trim("'")
+                [System.Environment]::SetEnvironmentVariable($key, $val, "Process")
+            }
+        }
+    }
+}
+Import-Env
+
 function Write-Log($msg) {
     $line = "$(Get-Date -Format o) $msg"
     Add-Content -Path "logs\watchdog.log" -Value $line
@@ -52,10 +69,12 @@ $ServiceModules = @{
     "indexer"          = "rag.indexer --serve"
     "retriever"        = "rag.retriever"
     "daemon"           = "orchestrator.daemon"
+    "voice_service"    = "media.voice_service --serve"
 }
 
 function Restart-ManagedService($name, $reason) {
     Write-Log "restarting $name`: $reason"
+    Import-Env
     $pidFile = "logs\$name.pid"
     if (Test-Path $pidFile) {
         $oldId = Get-Content $pidFile -ErrorAction SilentlyContinue
@@ -81,6 +100,7 @@ $Ports = @{
     "notifier"         = 8004
     "indexer"          = 8005
     "retriever"        = 8006
+    "voice_service"    = 8009
 }
 
 foreach ($name in $Ports.Keys) {

@@ -16,6 +16,16 @@ def stores(tmp_path, monkeypatch):
 
     for module in (registry, render, governance, production, gateway):
         importlib.reload(module)
+
+    async def _default_fake_agent(**kwargs):
+        slug = kwargs.get("subagent", "agent")
+        return {"answer": f'{{"{slug.replace("-", "_")}": "ok"}}'}
+
+    async def _fake_ping(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(production, "call_wijerco_agent", _default_fake_agent)
+    monkeypatch.setattr(production, "_ping_blocked", _fake_ping)
     return production, governance, registry, render, gateway
 
 
@@ -101,8 +111,11 @@ async def test_publish_gate_blocks_and_approval_unblocks(stores, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_client_confidential_asset_blocks_publish(stores):
+async def test_client_confidential_asset_blocks_publish(stores, monkeypatch):
     production, governance, registry, render, gateway = stores
+    async def fake_agent(**kwargs):
+        return {"answer": "{}"}
+    monkeypatch.setattr(production, "call_wijerco_agent", fake_agent)
     asset_id = registry.add_asset(
         "document",
         "client.md",

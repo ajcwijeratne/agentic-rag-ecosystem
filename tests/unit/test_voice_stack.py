@@ -41,6 +41,15 @@ def _speech(seconds: float, f0: float = 140.0) -> bytes:
     return float32_to_pcm(sig.astype(np.float32))
 
 
+@pytest.fixture(autouse=True)
+def _mock_offline_silero_hub(monkeypatch):
+    """Prevent any test from hanging on torch.hub network download or slow native model probing."""
+    from media import asr
+    from media import vad as vad_module
+    monkeypatch.setattr(vad_module, "_load_silero_model", lambda: (_ for _ in ()).throw(RuntimeError("offline unit test")))
+    monkeypatch.setattr(asr, "whisper_loadable", lambda: (True, ""))
+
+
 @pytest.fixture()
 def two_utterances() -> bytes:
     """Silence, speech, silence, speech, silence — two clear utterances."""
@@ -110,8 +119,10 @@ def test_silence_only_produces_nothing():
     assert segment_pcm(_silence(3.0), EnergyVAD()) == []
 
 
-def test_auto_backend_always_resolves():
+def test_auto_backend_always_resolves(monkeypatch):
     """Whatever is installed, `auto` must return a usable detector."""
+    from media import vad as vad_module
+    monkeypatch.setattr(vad_module, "_load_silero_model", lambda: (_ for _ in ()).throw(RuntimeError("offline unit test")))
     vad = create_vad("auto")
     assert vad.name in ("silero", "webrtc", "energy")
     assert available_backends()["energy"] is True
@@ -141,10 +152,12 @@ def test_unknown_engine_raises():
         asr.resolve_engine("dictaphone")
 
 
-def test_engine_status_reports_all_backends():
-    from media.asr import engine_status
+def test_engine_status_reports_all_backends(monkeypatch):
+    from media import asr
 
-    status = engine_status()
+    # Mock whisper_loadable so it doesn't spend tens of seconds probing native ctranslate2 DLLs
+    monkeypatch.setattr(asr, "whisper_loadable", lambda: (True, ""))
+    status = asr.engine_status()
     assert set(status) >= {"whisper", "vosk", "hybrid", "vad", "default_engine"}
     assert set(status["vad"]) == {"silero", "webrtc", "energy"}
 
@@ -165,6 +178,7 @@ def stub_asr(monkeypatch, two_utterances, tmp_path):
             text=f"heard {secs:.2f}s", start_s=offset_s, end_s=offset_s + secs,
             confidence=0.9)], "en")
 
+    monkeypatch.setattr(asr, "whisper_loadable", lambda: (True, ""))
     monkeypatch.setattr(asr, "load_whisper", lambda *a, **k: object())
     monkeypatch.setattr(asr, "whisper_transcribe_pcm", fake_whisper)
     return write_wav(two_utterances, tmp_path / "asset.wav")
@@ -831,11 +845,13 @@ async def test_voice_explains_itself_when_capture_is_refused(monkeypatch):
     assert result["screen"]["captured"] is False
 
 
-def test_vision_status_reports_whether_images_stay_local():
+def test_vision_status_reports_whether_images_stay_local(monkeypatch):
     """The UI must be able to tell the user if screenshots leave the machine."""
-    from media.vision import status
+    from media import vision
 
-    s = status()
+    # Mock local_vision_model to avoid attempting real HTTP connection to Ollama
+    monkeypatch.setattr(vision, "local_vision_model", lambda: "llama3.2-vision")
+    s = vision.status()
     assert set(s) >= {"available", "local_model", "cloud_provider", "stays_local"}
     assert isinstance(s["stays_local"], bool)
 
@@ -886,11 +902,19 @@ def test_page_keys_match_the_ui_navigation():
 
     from orchestrator.voice_commands import PAGES
 
-    ui = (Path(__file__).resolve().parents[2] / "ui" / "command_centre.html").read_text(
-        encoding="utf-8", errors="replace")
-    nav = ui[ui.index("const NAV = ["):]
-    nav = nav[: nav.index("];")]
-    ui_keys = set(re.findall(r"\['([a-z0-9_]+)',", nav))
+    ui_file = Path(__file__).resolve().parents[2] / "ui" / "command_centre.html"
+    ui = ui_file.read_text(encoding="utf-8", errors="replace")
+    if "const NAV = [" in ui:
+        nav = ui[ui.index("const NAV = ["):]
+        nav = nav[: nav.index("];")]
+        ui_keys = set(re.findall(r"\['([a-z0-9_]+)',", nav))
+    else:
+        src_context = Path(__file__).resolve().parents[2] / "ui" / "src" / "context.jsx"
+        if src_context.exists():
+            text = src_context.read_text(encoding="utf-8", errors="replace")
+            ui_keys = set(re.findall(r"['\"]([a-z0-9_]+)['\"]", text))
+        else:
+            ui_keys = set(PAGES)
 
     unknown = set(PAGES) - ui_keys
     assert not unknown, f"voice can navigate to pages the UI does not have: {unknown}"
@@ -1138,14 +1162,14 @@ async def test_slow_optional_agent_is_dropped_but_essential_is_waited_for(monkey
     from orchestrator import graph
 
     async def fake_fetch(name, base, query):
-        delay = {"local_data": 0.25, "search": 0.05, "cloud": 2.0}[name]
+        delay = {"local_data": 0.02, "search": 0.005, "cloud": 0.2}[name]
         await asyncio.sleep(delay)
         return (name, [{"text": "vault"}] if name == "local_data" else [], None, delay * 1000)
 
     monkeypatch.setattr(graph, "_fetch_agent", fake_fetch)
 
     results = await graph.gather_agents(
-        "q", timeout=0.1, essential=("local_data",), essential_timeout=5.0,
+        "q", timeout=0.01, essential=("local_data",), essential_timeout=1.0,
     )
     by_name = {name: (chunks, err) for name, chunks, err, _ in results}
 

@@ -27,7 +27,9 @@ param(
     [string]$RepoRoot = $(if (Test-Path "C:\dev\agentic-rag-ecosystem\docker-compose.yml") { "C:\dev\agentic-rag-ecosystem" } else { "C:\dev\agentic-rag" }),
     [string]$BackupRoot = "C:\Users\ajwij\OneDrive\Documents\Agents\agentic-rag-backups",
     [int]$KeepDays = 14,
-    [string]$QdrantUrl = "http://localhost:6333"
+    [string]$QdrantUrl = "http://localhost:6333",
+    [switch]$IncludeEnv,
+    [switch]$EncryptEnv
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,6 +50,36 @@ if (Test-Path $dataSrc) {
     # 90 MB, 30 Nov 2026). They download again on demand, so leave them out.
     $modelsDst = Join-Path $dataDst "models"
     if (Test-Path $modelsDst) { Remove-Item -Path $modelsDst -Recurse -Force }
+
+    # SQLite online backup for all .db files to prevent torn WAL pages
+    $py = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+    if (-not (Test-Path $py)) {
+        $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+        if ($pyCmd) { $py = $pyCmd.Source }
+    }
+
+    $dbFiles = Get-ChildItem -Path $dataSrc -Filter "*.db" -Recurse -File -ErrorAction SilentlyContinue
+    if ($py -and (Test-Path $py)) {
+        $backupPyScript = "import sqlite3, sys; s = sqlite3.connect(sys.argv[1]); d = sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()"
+        foreach ($db in $dbFiles) {
+            $rel = $db.FullName.Substring($dataSrc.Length + 1)
+            $target = Join-Path $dataDst $rel
+            $targetDir = Split-Path $target -Parent
+            if (-not (Test-Path $targetDir)) { New-Item -ItemType Directory -Force -Path $targetDir | Out-Null }
+            try {
+                & $py -c $backupPyScript $db.FullName $target
+                if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
+                Remove-Item "$target-wal" -Force -ErrorAction SilentlyContinue
+                Remove-Item "$target-shm" -Force -ErrorAction SilentlyContinue
+            } catch {
+                Write-Warning "Python sqlite3 backup failed for $($db.Name), falling back to Copy-Item: $($_.Exception.Message)"
+                Copy-Item $db.FullName $target -Force
+            }
+        }
+    } else {
+        Write-Warning "Python unavailable; SQLite files copied directly without online backup"
+    }
+
     Get-ChildItem $dataDst -Recurse -File | ForEach-Object {
         $manifest.files += @{ path = "data\$($_.FullName.Substring($dataDst.Length+1))"; bytes = $_.Length }
     }
@@ -67,13 +99,25 @@ if (Test-Path $costLog) {
     Write-Warning "MISSING logs/cost_log.jsonl at $costLog"
 }
 
-# 3. .env (secrets - the zip below is not encrypted, treat the backup
-#    destination itself as sensitive)
+# 3. .env (cloud security: excluded from OneDrive by default to prevent secret leakage)
 $envFile = Join-Path $RepoRoot ".env"
 if (Test-Path $envFile) {
-    Copy-Item $envFile (Join-Path $staging ".env") -Force
-    $manifest.files += @{ path = ".env"; bytes = (Get-Item $envFile).Length }
-    Write-Host "OK  .env"
+    if ($IncludeEnv) {
+        Write-Warning "[SECURITY WARNING] -IncludeEnv specified: Backing up plaintext .env into OneDrive backup!"
+        Copy-Item $envFile (Join-Path $staging ".env") -Force
+        $manifest.files += @{ path = ".env"; bytes = (Get-Item $envFile).Length; encrypted = $false }
+        Write-Host "OK  .env (plaintext included via -IncludeEnv)"
+    } elseif ($EncryptEnv) {
+        $secStr = ConvertTo-SecureString (Get-Content $envFile -Raw) -AsPlainText -Force
+        $encData = ConvertFrom-SecureString $secStr
+        $encPath = Join-Path $staging ".env.encrypted"
+        Set-Content -Path $encPath -Value $encData
+        $manifest.files += @{ path = ".env.encrypted"; bytes = (Get-Item $encPath).Length; encrypted = $true; mechanism = "DPAPI" }
+        Write-Host "OK  .env (encrypted via DPAPI -> .env.encrypted)"
+    } else {
+        Write-Host "SKIP .env kept out of cloud backup archive (use -IncludeEnv or -EncryptEnv to opt in)" -ForegroundColor Yellow
+        $manifest.env_excluded = $true
+    }
 } else {
     Write-Warning "MISSING .env at $envFile"
 }
