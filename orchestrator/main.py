@@ -87,6 +87,8 @@ app.include_router(deliverables_router)
 # Outputs: documents Apex drafts on request (briefs, plans...), as vault markdown
 from .outputs import router as outputs_router
 app.include_router(outputs_router)
+from .task_outputs import router as task_outputs_router
+app.include_router(task_outputs_router)
 
 # One-call status for the phone: services, daemon, voice, spend, queue
 from .status_summary import router as status_summary_router
