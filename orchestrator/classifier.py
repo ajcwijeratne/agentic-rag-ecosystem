@@ -219,6 +219,24 @@ _CENTROID_PATH = os.getenv(
 )
 
 
+def _run_coro_sync(coro):
+    """Execute an async coroutine safely whether or not an event loop is
+    currently running on this thread."""
+    import asyncio
+    try:
+        asyncio.get_running_loop()
+        in_loop = True
+    except RuntimeError:
+        in_loop = False
+
+    if not in_loop:
+        return asyncio.run(coro)
+
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result(timeout=15.0)
+
+
 def _embedding_refine(query: str, heuristic_probs: dict[str, float]):
     """Blend heuristic probs with cosine similarity to per-label centroids.
 
@@ -236,8 +254,7 @@ def _embedding_refine(query: str, heuristic_probs: dict[str, float]):
             return None
 
         from rag.embedder import embed_text   # async
-        import asyncio
-        vec = asyncio.get_event_loop().run_until_complete(embed_text(query))
+        vec = _run_coro_sync(embed_text(query))
 
         def cos(a, b):
             dot = sum(x * y for x, y in zip(a, b))

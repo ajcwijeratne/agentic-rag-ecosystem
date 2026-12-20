@@ -13,6 +13,7 @@ dense-only search is used. If reranker is unavailable, RRF order is kept.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -73,7 +74,23 @@ _bm25_model:    dict[str, Any]        = {}
 BM25_CHECK_SEC:   float = float(os.getenv("BM25_CHECK_SEC", "300"))
 BM25_MAX_AGE_SEC: float = float(os.getenv("BM25_MAX_AGE_SEC", "3600"))
 _bm25_state: dict[str, dict[str, float]] = {}   # collection -> loaded_at, checked_at, count
+_bm25_locks: dict[tuple[int, str], asyncio.Lock] = {}  # (loop_id, collection) -> Lock
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.'][a-z0-9]+)*")
+
+
+def _get_bm25_lock(collection: str) -> asyncio.Lock:
+    """Return a per-collection asyncio.Lock bound to the currently running event loop."""
+    loop_id = id(asyncio.get_running_loop())
+    key = (loop_id, collection)
+    lock = _bm25_locks.get(key)
+    if lock is None:
+        # Prune stale locks from closed loops so tests running asyncio.run() don't accumulate entries
+        if len(_bm25_locks) > 64:
+            for k in [k for k in _bm25_locks if k[0] != loop_id]:
+                _bm25_locks.pop(k, None)
+        lock = asyncio.Lock()
+        _bm25_locks[key] = lock
+    return lock
 
 
 def _tokenize(text: str) -> list[str]:
@@ -134,30 +151,38 @@ async def _scroll_texts(collection: str) -> tuple[list[str], list[dict]]:
 
 async def _ensure_bm25(collection: str) -> None:
     """Load or refresh this process's keyword corpus for a collection from
-    Qdrant. Never raises: a failure leaves search on vectors alone."""
+    Qdrant. Guarded by a per-collection asyncio.Lock to prevent thundering-herd
+    duplicate scrolls on cold start. Never raises: a failure leaves search on
+    vectors alone."""
     now = time.monotonic()
     st = _bm25_state.get(collection)
     if st and now - st["checked_at"] < BM25_CHECK_SEC:
         return
-    count = await _points_count(collection)
-    if st is not None:
-        st["checked_at"] = now
-    if count is None or count == 0:
-        _bm25_state.setdefault(collection, {"loaded_at": 0.0, "checked_at": now, "count": 0.0})
-        return
-    if st and st.get("count") == count and _bm25_corpus.get(collection) and now - st["loaded_at"] < BM25_MAX_AGE_SEC:
-        return
-    try:
-        texts, payloads = await _scroll_texts(collection)
-    except Exception as exc:
-        logger.warning(f"[retriever] BM25 load failed for '{collection}': {exc}")
-        _bm25_state[collection] = {"loaded_at": 0.0, "checked_at": now, "count": 0.0}
-        return
-    _bm25_corpus[collection] = texts
-    _bm25_payloads[collection] = payloads
-    _bm25_model.pop(collection, None)
-    _bm25_state[collection] = {"loaded_at": now, "checked_at": now, "count": float(count)}
-    logger.info(f"[retriever] BM25 corpus loaded from Qdrant for '{collection}': {len(texts)} documents")
+
+    async with _get_bm25_lock(collection):
+        now = time.monotonic()
+        st = _bm25_state.get(collection)
+        if st and now - st["checked_at"] < BM25_CHECK_SEC:
+            return
+        count = await _points_count(collection)
+        if st is not None:
+            st["checked_at"] = now
+        if count is None or count == 0:
+            _bm25_state.setdefault(collection, {"loaded_at": 0.0, "checked_at": now, "count": 0.0})
+            return
+        if st and st.get("count") == count and _bm25_corpus.get(collection) and now - st["loaded_at"] < BM25_MAX_AGE_SEC:
+            return
+        try:
+            texts, payloads = await _scroll_texts(collection)
+        except Exception as exc:
+            logger.warning(f"[retriever] BM25 load failed for '{collection}': {exc}")
+            _bm25_state[collection] = {"loaded_at": 0.0, "checked_at": now, "count": 0.0}
+            return
+        _bm25_corpus[collection] = texts
+        _bm25_payloads[collection] = payloads
+        _bm25_model.pop(collection, None)
+        _bm25_state[collection] = {"loaded_at": now, "checked_at": now, "count": float(count)}
+        logger.info(f"[retriever] BM25 corpus loaded from Qdrant for '{collection}': {len(texts)} documents")
 
 
 def append_bm25_corpus(
@@ -216,13 +241,19 @@ def _rrf_merge(
     for rank, chunk in enumerate(dense_results):
         k_ = key(chunk)
         scores[k_]  = scores.get(k_, 0.0) + 1.0 / (k + rank + 1)
-        items[k_]   = chunk
+        c_copy      = dict(chunk)
+        c_copy["dense_score"] = chunk.get("score")
+        items[k_]   = c_copy
 
     for rank, chunk in enumerate(sparse_results):
         k_ = key(chunk)
         scores[k_]  = scores.get(k_, 0.0) + 1.0 / (k + rank + 1)
         if k_ not in items:
-            items[k_] = chunk
+            c_copy = dict(chunk)
+            c_copy["bm25_score"] = chunk.get("score")
+            items[k_] = c_copy
+        else:
+            items[k_]["bm25_score"] = chunk.get("score")
 
     merged = sorted(items.keys(), key=lambda k_: scores[k_], reverse=True)
     result = []
@@ -335,9 +366,11 @@ async def search(
     the reranker is unavailable. Every returned chunk carries provenance
     (collection, file, section, modified_at, chunk_id, score, retrieval_mode).
     """
-    dense_task     = _dense_search(query, top_k * 2, score_threshold, collection)
+    dense_task     = asyncio.create_task(
+        _dense_search(query, top_k * 2, score_threshold, collection)
+    )
     await _ensure_bm25(collection)
-    sparse_results = _bm25_search(query, top_k * 2, collection)    # sync, fast
+    sparse_results = await asyncio.to_thread(_bm25_search, query, top_k * 2, collection)
 
     try:
         dense_results = await dense_task
@@ -360,7 +393,7 @@ async def search(
 
     # Cross-encoder rerank — promotes retrieval_mode to "rerank" on survivors.
     if use_reranker and merged:
-        ranked = rerank(query=query, chunks=merged, top_k=top_k)
+        ranked = await asyncio.to_thread(rerank, query=query, chunks=merged, top_k=top_k)
         for c in ranked:
             if "_rerank_score" in c:          # only when a reranker actually ran
                 c["rerank_score"] = c["_rerank_score"]

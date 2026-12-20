@@ -73,8 +73,55 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return inter / union if union else 0.0
 
 
+_RRF_MAX = 2.0 / 61.0  # Max possible RRF score for k=60 across 2 ranked lists (~0.032787)
+
+
+def _sigmoid(x: float) -> float:
+    x = max(-20.0, min(20.0, x))
+    return 1.0 / (1.0 + math.exp(-x))
+
+
 def _effective_score(c: Chunk) -> float:
-    return c.rerank_score if c.rerank_score is not None else c.score
+    """Normalized relevance score in [0, 1] across retrieval modes and agents.
+
+    Raw scores come from incompatible scales:
+      - Cross-encoder `rerank_score`: unbounded logits (e.g. -11 to +11) -> sigmoid to (0, 1).
+      - Hybrid `retrieval_mode == "rrf"`: RRF score in (0, 2/61] -> normalized to (0, 1],
+        blended mildly with `dense_score`/`source_score` when present to break ties.
+      - BM25-only `retrieval_mode == "bm25"`: unbounded positive score -> `s / (s + 5.0)`.
+      - Dense / web / cloud score in [0, 1]: clamped to [0, 1].
+    """
+    if c.rerank_score is not None:
+        r = float(c.rerank_score)
+        # Note: unit tests sometimes pass synthetic probabilities in [0, 1] as
+        # rerank_score (e.g. 0.95, 0.90), while real cross-encoders emit logits
+        # in (-12, +12). Sigmoid is strictly monotonic over all real numbers, so
+        # ordering among reranked chunks is 100% preserved AND mapped onto (0, 1)!
+        return _sigmoid(r)
+
+    raw = float(c.score or 0.0)
+    mode = (c.retrieval_mode or "").lower()
+    extra = c.extra or {}
+
+    if mode == "rrf" or "rrf_score" in extra:
+        rrf_val = float(extra.get("rrf_score", raw) or raw)
+        norm_rrf = min(1.0, max(0.0, rrf_val / _RRF_MAX))
+        dense = extra.get("dense_score")
+        if dense is None:
+            src = extra.get("source_score")
+            if src is not None and 0.0 <= float(src) <= 1.0:
+                dense = float(src)
+        if dense is not None:
+            return 0.7 * norm_rrf + 0.3 * min(1.0, max(0.0, float(dense)))
+        return norm_rrf
+
+    if mode == "bm25" or raw > 1.0:
+        return raw / (raw + 5.0) if raw > 0.0 else 0.0
+
+    if raw < 0.0:
+        return _sigmoid(raw)
+
+    return min(1.0, raw)
 
 
 def _recency_factor(modified_at: str, now: datetime) -> float:
@@ -150,13 +197,11 @@ def assemble(
     objs = [Chunk.from_dict(c) for c in (chunks or [])]
     raw_count = len(objs)
 
-    # Stage 1+2: effective score blended with recency.
+    # Stage 1+2: normalized [0, 1] effective score blended with recency.
     def blended(c: Chunk) -> float:
         base = _effective_score(c)
         rec = _recency_factor(c.modified_at, now)
-        # abs(): reranker scores can be negative, and multiplying a negative
-        # score by more than 1 pushed recent chunks down, not up.
-        return base + abs(base) * RECENCY_WEIGHT * rec
+        return base + max(abs(base), 0.05) * RECENCY_WEIGHT * rec
 
     objs.sort(key=blended, reverse=True)
 

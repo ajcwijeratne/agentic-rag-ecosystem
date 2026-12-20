@@ -27,9 +27,12 @@ restart a wedged process.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import json
 import logging
 import os
+import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -89,38 +92,143 @@ AUTO_TYPES = ("agent", "production", "memory")
 # State, heartbeat, decision log
 # ---------------------------------------------------------------------------
 
+_STATE_THREAD_LOCK = threading.RLock()
+_PAUSE_KEYS = ("paused", "paused_at", "paused_by", "resumed_at", "resumed_by")
+
+
+@contextmanager
+def _state_file_lock():
+    """Cross-process + intra-process file lock protecting `STATE_PATH` updates."""
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = STATE_PATH.with_name(STATE_PATH.name + ".lock")
+    with _STATE_THREAD_LOCK:
+        fh = None
+        locked = False
+        try:
+            fh = open(lock_path, "a+b")
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                # Write 1 byte if empty so LockFile has a byte range to lock
+                if lock_path.stat().st_size == 0:
+                    fh.write(b"\0")
+                    fh.flush()
+                    fh.seek(0)
+                deadline = time.monotonic() + 5.0
+                while True:
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            break
+                        time.sleep(0.02)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                locked = True
+        except Exception:
+            pass
+        try:
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    if locked:
+                        fh.seek(0)
+                        if os.name == "nt":
+                            import msvcrt
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except Exception:
+                    pass
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def load_state() -> dict[str, Any]:
+def _read_state_unlocked() -> dict[str, Any]:
     try:
         return json.loads(STATE_PATH.read_text(encoding="utf-8"))
     except Exception:
         return {"paused": False, "cycles": 0, "budget_warned_month": "", "notified_tasks": []}
 
 
-def save_state(state: dict[str, Any]) -> None:
+def _write_state_atomic_unlocked(state: dict[str, Any]) -> None:
     STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    payload = json.dumps(state, indent=2)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=STATE_PATH.name + ".",
+        suffix=".tmp",
+        dir=str(STATE_PATH.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
+            tmp_fh.write(payload)
+            tmp_fh.flush()
+            os.fsync(tmp_fh.fileno())
+        os.replace(tmp_name, STATE_PATH)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def load_state() -> dict[str, Any]:
+    with _state_file_lock():
+        return _read_state_unlocked()
+
+
+def save_state(state: dict[str, Any], *, preserve_pause: bool = True) -> None:
+    """Atomically persist daemon state under file lock.
+
+    When `preserve_pause=True` (the default for long-running cycle writes), any
+    `paused` / `paused_at` / `resumed_at` fields written concurrently on disk
+    by `pause()` or `resume()` are preserved rather than clobbered by a stale
+    in-memory snapshot.
+    """
+    with _state_file_lock():
+        merged = dict(state)
+        if preserve_pause and STATE_PATH.exists():
+            on_disk = _read_state_unlocked()
+            for k in _PAUSE_KEYS:
+                if k in on_disk:
+                    merged[k] = on_disk[k]
+                else:
+                    merged.pop(k, None)
+        _write_state_atomic_unlocked(merged)
+        state.clear()
+        state.update(merged)
 
 
 def pause(actor: str = "operator") -> dict[str, Any]:
-    state = load_state()
-    state["paused"] = True
-    state["paused_at"] = _now_iso()
-    state["paused_by"] = actor
-    save_state(state)
+    with _state_file_lock():
+        state = _read_state_unlocked()
+        state["paused"] = True
+        state["paused_at"] = _now_iso()
+        state["paused_by"] = actor
+        _write_state_atomic_unlocked(state)
     _log_decision("pause", {"actor": actor})
     return state
 
 
 def resume(actor: str = "operator") -> dict[str, Any]:
-    state = load_state()
-    state["paused"] = False
-    state["resumed_at"] = _now_iso()
-    state["resumed_by"] = actor
-    save_state(state)
+    with _state_file_lock():
+        state = _read_state_unlocked()
+        state["paused"] = False
+        state["resumed_at"] = _now_iso()
+        state["resumed_by"] = actor
+        _write_state_atomic_unlocked(state)
     _log_decision("resume", {"actor": actor})
     return state
 
@@ -503,10 +611,63 @@ async def _maybe_consolidate(state: dict[str, Any]) -> None:
     save_state(state)
 
 
+async def _heartbeat_loop(interval_s: float = 30.0) -> None:
+    """Keep `HEARTBEAT_PATH` fresh during long-running I/O (e.g. `_maybe_reindex`)
+    so the watchdog and `/status/summary` never mistake an active job for a dead daemon."""
+    while True:
+        _heartbeat()
+        await asyncio.sleep(interval_s)
+
+
+def recover_stranded_doing_tasks() -> int:
+    """Startup recovery sweep: reset tasks left stranded in `status='doing'`
+    after an unclean daemon crash.
+
+    Because the daemon runs with concurrency 1, any task still marked `doing`
+    when the daemon process starts up was interrupted mid-flight. If it has
+    already reached `MAX_ATTEMPTS`, mark it `blocked`; otherwise return it to
+    `todo` so the next cycle can retry it cleanly.
+    """
+    try:
+        stranded = operating.list_tasks(status="doing", limit=200)
+    except Exception:
+        logger.exception("failed to check stranded doing tasks on startup")
+        return 0
+    recovered = 0
+    for task in stranded:
+        task_id = task["task_id"]
+        attempts = _attempts(task)
+        note = (task.get("note") or "").strip()
+        if attempts >= MAX_ATTEMPTS:
+            msg = f"daemon crashed during attempt {attempts}; blocked on startup recovery"
+            new_note = (note + f"\n\n---\n{msg}").strip()
+            operating.update_task(
+                task_id,
+                status="blocked",
+                note=new_note,
+                meta=_set_daemon_meta(task, blocked_at=_now_iso(), error=msg, recovered_at=_now_iso()),
+            )
+            _log_decision("task_recovery_blocked", {"task_id": task_id, "attempts": attempts, "title": task.get("title")})
+        else:
+            msg = "daemon restarted mid-task; returned to todo on startup recovery"
+            new_note = (note + f"\n\n---\n{msg}").strip()
+            operating.update_task(
+                task_id,
+                status="todo",
+                note=new_note,
+                meta=_set_daemon_meta(task, recovered_at=_now_iso(), error=msg),
+            )
+            _log_decision("task_recovered", {"task_id": task_id, "attempts": attempts, "title": task.get("title")})
+        recovered += 1
+    return recovered
+
+
 async def _maybe_reindex(state: dict[str, Any]) -> None:
     """Reindex the vault and the WijerCo knowledge base once a day at
     KB_REINDEX_HOUR, through the indexer service. A failed target is logged
-    and does not stop the other one or the rest of the cycle."""
+    and does not stop the other one or the rest of the cycle. Refreshes the
+    daemon heartbeat periodically while waiting so long reindexes do not trip
+    the liveness check."""
     if KB_REINDEX_HOUR < 0:
         return
     now = datetime.now()
@@ -515,16 +676,32 @@ async def _maybe_reindex(state: dict[str, Any]) -> None:
         return
     import httpx
     base = os.getenv("INDEXER_URL", "http://localhost:8005").rstrip("/")
+    api_key = os.getenv("ADMIN_API_KEY", "").strip() or os.getenv("API_KEY", "").strip()
+    headers = {"X-API-Key": api_key} if api_key else {}
     results: dict[str, Any] = {}
-    for path in KB_REINDEX_TARGETS:
+    hb_task = asyncio.create_task(_heartbeat_loop(max(5.0, min(30.0, INTERVAL_SEC / 2.0))))
+    try:
+        for path in KB_REINDEX_TARGETS:
+            _heartbeat()
+            try:
+                async with httpx.AsyncClient() as client:
+                    resp = await client.post(f"{base}{path}", json={}, headers=headers, timeout=1800.0)
+                resp.raise_for_status()
+                body = resp.json()
+                results[path] = {
+                    k: body.get(k)
+                    for k in ("status", "notes_indexed", "chunks_total", "chunks_embedded", "chunks_removed", "chunks_unchanged", "collection")
+                    if k in body
+                } or body
+            except Exception as exc:
+                results[path] = {"status": "error", "error": str(exc)[:300]}
+    finally:
+        hb_task.cancel()
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(f"{base}{path}", json={}, timeout=1800.0)
-            resp.raise_for_status()
-            body = resp.json()
-            results[path] = {k: body.get(k) for k in ("status", "notes_indexed", "chunks_total", "collection") if k in body} or body
-        except Exception as exc:
-            results[path] = {"status": "error", "error": str(exc)[:300]}
+            await hb_task
+        except asyncio.CancelledError:
+            pass
+        _heartbeat()
     failed = [p for p, r in results.items() if (r or {}).get("status") == "error"]
     _log_decision("kb_reindex_error" if failed else "kb_reindex", results)
     if failed:
@@ -750,7 +927,8 @@ async def _maybe_review(state: dict[str, Any]) -> None:
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logger.info("operating daemon starting (interval=%ss, dry_run=%s)", INTERVAL_SEC, DRY_RUN)
-    _log_decision("daemon_start", {"interval_sec": INTERVAL_SEC, "dry_run": DRY_RUN})
+    recovered = recover_stranded_doing_tasks()
+    _log_decision("daemon_start", {"interval_sec": INTERVAL_SEC, "dry_run": DRY_RUN, "recovered_tasks": recovered})
     while True:
         state = load_state()
         _heartbeat()

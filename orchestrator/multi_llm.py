@@ -2,11 +2,11 @@
 Unified Multi-LLM Caller
 =========================
 Single async function `call_model()` that routes to any provider:
-  • Ollama   (local)
+  • Ollama    (local)
   • Anthropic (Claude)
-  • OpenAI   (GPT)
-  • Google   (Gemini)
-  • DeepSeek (OpenAI-compatible endpoint)
+  • OpenAI    (GPT)
+  • Google    (Gemini)
+  • DeepSeek  (OpenAI-compatible endpoint)
 
 Also exposes `stream_model()` — an async generator that yields string chunks
 from any provider for use with SSE streaming endpoints.
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, AsyncGenerator
 
 import httpx
@@ -46,7 +46,7 @@ class LLMResponse:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Provider callers
+# Provider callers & timeout helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _ollama_options() -> dict:
@@ -64,6 +64,13 @@ def _ollama_timeout() -> float:
         return float(os.getenv("OLLAMA_TIMEOUT_S", "120"))
     except ValueError:
         return 120.0
+
+
+def _cloud_timeout() -> float:
+    try:
+        return float(os.getenv("LLM_TIMEOUT_S", "90"))
+    except ValueError:
+        return 90.0
 
 
 def _ollama_think() -> bool | None:
@@ -149,16 +156,32 @@ async def _call_ollama(model_id: str, system: str, user: str, history: list[dict
     return content, input_tok, output_tok
 
 
+async def _close_sdk_client(client: Any) -> None:
+    """Close an AsyncAnthropic / AsyncOpenAI client cleanly without failing
+    lightweight test doubles that omit `.close()`."""
+    close_fn = getattr(client, "close", None)
+    if callable(close_fn):
+        res = close_fn()
+        if hasattr(res, "__await__"):
+            await res
+
+
 async def _call_anthropic(model_id: str, system: str, user: str, history: list[dict], max_tokens: int) -> tuple[str, int, int]:
     import anthropic
-    client = anthropic.AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
     messages = list(history) + [{"role": "user", "content": user}]
-    resp = await client.messages.create(
-        model      = model_id,
-        max_tokens = max_tokens,
-        system     = system or anthropic.NOT_GIVEN,
-        messages   = messages,
+    client = anthropic.AsyncAnthropic(
+        api_key=os.getenv("ANTHROPIC_API_KEY", ""),
+        timeout=_cloud_timeout(),
     )
+    try:
+        resp = await client.messages.create(
+            model      = model_id,
+            max_tokens = max_tokens,
+            system     = system or anthropic.NOT_GIVEN,
+            messages   = messages,
+        )
+    finally:
+        await _close_sdk_client(client)
     # Claude 5.x models think before answering, so the first block can be a
     # thinking block with no text; join the text blocks instead.
     content    = "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text")
@@ -169,17 +192,23 @@ async def _call_anthropic(model_id: str, system: str, user: str, history: list[d
 
 async def _call_openai(model_id: str, system: str, user: str, history: list[dict], max_tokens: int) -> tuple[str, int, int]:
     from openai import AsyncOpenAI
-    client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY", ""))
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.extend(history)
     messages.append({"role": "user", "content": user})
-    resp = await client.chat.completions.create(
-        model      = model_id,
-        messages   = messages,
-        max_tokens = max_tokens,
+    client = AsyncOpenAI(
+        api_key=os.getenv("OPENAI_API_KEY", ""),
+        timeout=_cloud_timeout(),
     )
+    try:
+        resp = await client.chat.completions.create(
+            model      = model_id,
+            messages   = messages,
+            max_tokens = max_tokens,
+        )
+    finally:
+        await _close_sdk_client(client)
     content    = resp.choices[0].message.content or ""
     input_tok  = resp.usage.prompt_tokens
     output_tok = resp.usage.completion_tokens
@@ -194,20 +223,24 @@ async def _call_google(model_id: str, system: str, user: str, history: list[dict
     # google.generativeai package is end-of-life; this uses the openai client
     # we already depend on and works with current Gemini 2.5 / 3.x models.
     from openai import AsyncOpenAI
-    client = AsyncOpenAI(
-        api_key  = os.getenv("GOOGLE_API_KEY", ""),
-        base_url = os.getenv("GOOGLE_OPENAI_BASE", GOOGLE_OPENAI_BASE),
-    )
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.extend(history)
     messages.append({"role": "user", "content": user})
-    resp = await client.chat.completions.create(
-        model      = model_id,
-        messages   = messages,
-        max_tokens = max_tokens,
+    client = AsyncOpenAI(
+        api_key  = os.getenv("GOOGLE_API_KEY", ""),
+        base_url = os.getenv("GOOGLE_OPENAI_BASE", GOOGLE_OPENAI_BASE),
+        timeout  = _cloud_timeout(),
     )
+    try:
+        resp = await client.chat.completions.create(
+            model      = model_id,
+            messages   = messages,
+            max_tokens = max_tokens,
+        )
+    finally:
+        await _close_sdk_client(client)
     content    = resp.choices[0].message.content or ""
     input_tok  = resp.usage.prompt_tokens
     output_tok = resp.usage.completion_tokens
@@ -216,20 +249,24 @@ async def _call_google(model_id: str, system: str, user: str, history: list[dict
 
 async def _call_deepseek(model_id: str, system: str, user: str, history: list[dict], max_tokens: int) -> tuple[str, int, int]:
     from openai import AsyncOpenAI
-    client = AsyncOpenAI(
-        api_key  = os.getenv("DEEPSEEK_API_KEY", ""),
-        base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
-    )
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.extend(history)
     messages.append({"role": "user", "content": user})
-    resp = await client.chat.completions.create(
-        model      = model_id,
-        messages   = messages,
-        max_tokens = max_tokens,
+    client = AsyncOpenAI(
+        api_key  = os.getenv("DEEPSEEK_API_KEY", ""),
+        base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+        timeout  = _cloud_timeout(),
     )
+    try:
+        resp = await client.chat.completions.create(
+            model      = model_id,
+            messages   = messages,
+            max_tokens = max_tokens,
+        )
+    finally:
+        await _close_sdk_client(client)
     content    = resp.choices[0].message.content or ""
     input_tok  = resp.usage.prompt_tokens
     output_tok = resp.usage.completion_tokens
@@ -345,7 +382,7 @@ async def stream_model(
       • Anthropic — stream_message()
       • OpenAI    — stream=True
       • DeepSeek  — stream=True (OpenAI-compat)
-      • Google    — stream=True (generate_content_async stream)
+      • Google    — stream=True (OpenAI-compat)
 
     Raises on connection or auth errors so fallback_chain can catch them.
     """
@@ -439,33 +476,43 @@ async def _stream_ollama(model_id: str, system: str, user: str, history: list[di
 
 async def _stream_anthropic(model_id: str, system: str, user: str, history: list[dict], max_tokens: int) -> AsyncGenerator[str, None]:
     import anthropic
-    client   = anthropic.AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
     messages = list(history) + [{"role": "user", "content": user}]
-
-    async with client.messages.stream(
-        model      = model_id,
-        max_tokens = max_tokens,
-        system     = system or anthropic.NOT_GIVEN,
-        messages   = messages,
-    ) as stream:
-        async for text in stream.text_stream:
-            yield text
+    client = anthropic.AsyncAnthropic(
+        api_key=os.getenv("ANTHROPIC_API_KEY", ""),
+        timeout=_cloud_timeout(),
+    )
+    try:
+        async with client.messages.stream(
+            model      = model_id,
+            max_tokens = max_tokens,
+            system     = system or anthropic.NOT_GIVEN,
+            messages   = messages,
+        ) as stream:
+            async for text in stream.text_stream:
+                yield text
+    finally:
+        await _close_sdk_client(client)
 
 
 async def _stream_openai_compat(spec: "ModelSpec", system: str, user: str, history: list[dict]) -> AsyncGenerator[str, None]:
     from openai import AsyncOpenAI
     if spec.provider == "deepseek":
-        client = AsyncOpenAI(
-            api_key  = os.getenv("DEEPSEEK_API_KEY", ""),
-            base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
-        )
+        client_kwargs: dict[str, Any] = {
+            "api_key":  os.getenv("DEEPSEEK_API_KEY", ""),
+            "base_url": os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+            "timeout":  _cloud_timeout(),
+        }
     elif spec.provider == "google":
-        client = AsyncOpenAI(
-            api_key  = os.getenv("GOOGLE_API_KEY", ""),
-            base_url = os.getenv("GOOGLE_OPENAI_BASE", GOOGLE_OPENAI_BASE),
-        )
+        client_kwargs = {
+            "api_key":  os.getenv("GOOGLE_API_KEY", ""),
+            "base_url": os.getenv("GOOGLE_OPENAI_BASE", GOOGLE_OPENAI_BASE),
+            "timeout":  _cloud_timeout(),
+        }
     else:
-        client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY", ""))
+        client_kwargs = {
+            "api_key": os.getenv("OPENAI_API_KEY", ""),
+            "timeout": _cloud_timeout(),
+        }
 
     messages = []
     if system:
@@ -473,18 +520,17 @@ async def _stream_openai_compat(spec: "ModelSpec", system: str, user: str, histo
     messages.extend(history)
     messages.append({"role": "user", "content": user})
 
-    stream = await client.chat.completions.create(
-        model      = spec.model_id,
-        messages   = messages,
-        max_tokens = spec.max_output,
-        stream     = True,
-    )
-    async for chunk in stream:
-        delta = chunk.choices[0].delta.content if chunk.choices else None
-        if delta:
-            yield delta
-
-
-# _stream_google removed — Gemini now streams via the OpenAI-compatible path
-# in _stream_openai_compat (provider == "google"). The end-of-life
-# google.generativeai package is no longer imported anywhere.
+    client = AsyncOpenAI(**client_kwargs)
+    try:
+        stream = await client.chat.completions.create(
+            model      = spec.model_id,
+            messages   = messages,
+            max_tokens = spec.max_output,
+            stream     = True,
+        )
+        async for chunk in stream:
+            delta = chunk.choices[0].delta.content if chunk.choices else None
+            if delta:
+                yield delta
+    finally:
+        await _close_sdk_client(client)

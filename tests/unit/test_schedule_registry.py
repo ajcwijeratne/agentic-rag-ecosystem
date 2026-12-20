@@ -113,6 +113,34 @@ def test_daemon_running_ok_overdue_and_failed(daemon_files):
     assert "report dir missing" in rows["Monthly review"]["detail"]
 
 
+def test_parse_ts_preserves_7_digit_dotnet_fractional_seconds():
+    dt = reg._parse_ts("2026-09-27T19:47:19.1234567Z")
+    assert dt is not None
+    assert dt.microsecond == 123456
+    assert dt.tzinfo == timezone.utc
+
+
+def test_all_ten_daemon_jobs_registered(daemon_files):
+    assert len(reg._DAEMON_JOBS) == 10
+    now = datetime.now(timezone.utc)
+    _beat(daemon_files / "heartbeat", now)
+    names = {r["name"] for r in reg.daemon_rows(now)}
+    expected = {
+        "Operating daemon",
+        "Knowledge base reindex",
+        "Constitution vault mirror",
+        "Google sync",
+        "Morning due push",
+        "Weekly report",
+        "Memory consolidation",
+        "Outcome measure sweep",
+        "Weekly content initiative",
+        "Monthly learning reflection",
+        "Monthly review",
+    }
+    assert expected <= names
+
+
 def test_daemon_paused(daemon_files):
     now = datetime.now(timezone.utc)
     _beat(daemon_files / "heartbeat", now)

@@ -193,6 +193,11 @@ def _n8n_tz():
 
 # name, state key, success action, error action
 _DAEMON_JOBS = [
+    ("Knowledge base reindex", "reindexed_date", "kb_reindex", "kb_reindex_error"),
+    ("Constitution vault mirror", "constitution_mirrored_date", "constitution_mirrored", "constitution_mirror_error"),
+    ("Google sync", "google_sync_at", "google_sync", "google_sync_error"),
+    ("Morning due push", "due_push_date", "due_push", "due_push_error"),
+    ("Weekly report", "weekly_report_week", "weekly_report", "weekly_report_error"),
     ("Memory consolidation", "consolidated_date", "consolidation", "consolidation_error"),
     ("Outcome measure sweep", "measured_date", "measure_sweep", "measure_error"),
     ("Weekly content initiative", "initiative_week", "weekly_initiative", "initiative_error"),
@@ -229,7 +234,7 @@ def _parse_ts(v: Any) -> datetime | None:
     if not v:
         return None
     # .NET emits 7 fractional digits; fromisoformat accepts at most 6.
-    text = re.sub(r"(\.\d{6})\d+", r"", str(v).replace("Z", "+00:00"))
+    text = re.sub(r"(\.\d{6})\d+", r"\1", str(v).replace("Z", "+00:00"))
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
@@ -237,13 +242,22 @@ def _parse_ts(v: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def _daemon_job_timing(key: str, state: dict, now: datetime) -> tuple[str, datetime, bool]:
+def _daemon_job_timing(key: str, state: dict, now: datetime) -> tuple[str, datetime | None, bool]:
     """(when label, next run, overdue) for one periodic daemon job. `now` is naive local,
     matching the daemon, which schedules on datetime.now()."""
     d = daemon_ctl
-    marker = state.get(key) or ""
-    if key in ("consolidated_date", "measured_date"):
-        hour = d.CONSOLIDATION_HOUR if key == "consolidated_date" else d.MEASURE_HOUR
+    marker = str(state.get(key) or "")
+    daily_hours = {
+        "reindexed_date": d.KB_REINDEX_HOUR,
+        "constitution_mirrored_date": 0,
+        "due_push_date": d.PUSH_DUE_HOUR,
+        "consolidated_date": d.CONSOLIDATION_HOUR,
+        "measured_date": d.MEASURE_HOUR,
+    }
+    if key in daily_hours:
+        hour = daily_hours[key]
+        if hour < 0:
+            return "Disabled", None, False
         today = now.strftime("%Y-%m-%d")
         due_today = datetime.combine(now.date(), time(hour))
         if marker == today:
@@ -251,7 +265,47 @@ def _daemon_job_timing(key: str, state: dict, now: datetime) -> tuple[str, datet
         else:
             nxt = due_today if now < due_today else now
         expected = today if now >= due_today else (now.date() - timedelta(days=1)).isoformat()
-        return f"Daily · {fmt_clock(time(hour))}", nxt, marker < expected
+        when_lbl = "Daily" if key == "constitution_mirrored_date" else f"Daily \u00b7 {fmt_clock(time(hour))}"
+        overdue = (bool(marker) and marker < expected) if key in ("reindexed_date", "constitution_mirrored_date", "due_push_date") else (marker < expected)
+        return when_lbl, nxt, overdue
+    if key == "google_sync_at":
+        mins = float(d.GOOGLE_SYNC_MINUTES)
+        if mins <= 0:
+            return "Disabled", None, False
+        when_lbl = f"Every {int(mins)} min" if mins >= 1 else f"Every {int(mins * 60)} s"
+        last_dt = _parse_ts(marker)
+        if last_dt is None:
+            return when_lbl, now, False
+        last_local = last_dt.astimezone().replace(tzinfo=None)
+        nxt_cand = last_local + timedelta(minutes=mins)
+        overdue = (now - last_local).total_seconds() > max(mins * 60 * 3, 1800)
+        return when_lbl, (nxt_cand if nxt_cand > now else now), overdue
+    if key == "weekly_report_week":
+        rep_h, push_h = d.WEEKLY_REPORT_HOUR, d.WEEKLY_PUSH_HOUR
+        if rep_h < 0 and push_h < 0:
+            return "Disabled", None, False
+        hour = rep_h if rep_h >= 0 else push_h
+        wd = 6 if rep_h >= 0 else 0
+        this_slot = datetime.combine(now.date() - timedelta(days=(now.weekday() - wd) % 7), time(hour))
+        try:
+            from . import weekly_report
+            target_dt = this_slot if now >= this_slot else (this_slot - timedelta(days=7))
+            expected = weekly_report.week_id(target_dt)
+        except Exception:
+            iso = now.isocalendar()
+            expected = f"{iso[0]}-W{iso[1]:02d}"
+        if now < this_slot:
+            nxt = this_slot
+        else:
+            late_same_day = now.date() == this_slot.date() and marker != expected
+            nxt = now if late_same_day else this_slot + timedelta(days=7)
+        when_parts = []
+        if rep_h >= 0:
+            when_parts.append(f"Sun \u00b7 {fmt_clock(time(rep_h))}")
+        if push_h >= 0:
+            when_parts.append(f"Mon \u00b7 {fmt_clock(time(push_h))}")
+        overdue = bool(marker) and marker < expected
+        return " + ".join(when_parts), nxt, overdue
     if key == "initiative_week":
         wd, hour = d.INITIATIVE_WEEKDAY, d.INITIATIVE_HOUR
         this_slot = datetime.combine(now.date() - timedelta(days=(now.weekday() - wd) % 7), time(hour))

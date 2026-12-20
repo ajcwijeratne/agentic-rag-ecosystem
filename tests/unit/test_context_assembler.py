@@ -71,3 +71,41 @@ def test_render_numbers_and_labels(sample_chunks):
 def test_extract_citation_indices():
     assert ca.extract_citation_indices("Per [1] and [3], also [1] again.") == [1, 3]
     assert ca.extract_citation_indices("no citations here") == []
+
+
+def test_cross_source_score_normalization_prevents_logit_and_rrf_distortion():
+    """Unbounded cross-encoder logits, RRF scores (~0.03), and dense/web [0, 1]
+    scores are normalized onto [0, 1] so strong RRF/web hits aren't crushed by
+    a modest logit or raw BM25 score."""
+    chunks = [
+        # Top RRF hit (2/61 = 0.032787) with strong dense score 0.88 -> normalized ~0.96
+        {
+            "text": "Top hybrid RRF hit with strong semantic match about curriculum.",
+            "file": "kb/rrf_top.md", "chunk_id": "rrf1",
+            "score": 2.0 / 61.0, "rrf_score": 2.0 / 61.0, "source_score": 0.88,
+            "retrieval_mode": "rrf", "collection": "wijerco_knowledge",
+        },
+        # Weak negative cross-encoder logit (-4.5) -> sigmoid ~0.011
+        {
+            "text": "Weak reranked passage unrelated to curriculum.",
+            "file": "kb/weak_rerank.md", "chunk_id": "rerank_neg",
+            "score": 0.02, "rerank_score": -4.5,
+            "retrieval_mode": "rerank", "collection": "obsidian_vault",
+        },
+        # Mid web hit (score 0.55) -> normalized 0.55
+        {
+            "text": "Web search snippet discussing higher education curriculum reform.",
+            "file": "https://example.edu/reform", "chunk_id": "web1",
+            "score": 0.55, "retrieval_mode": "dense", "source_agent": "search",
+        },
+        # Very strong positive cross-encoder logit (+6.0) -> sigmoid ~0.9975
+        {
+            "text": "Exact cross-encoder reranked match for curriculum reform.",
+            "file": "kb/strong_rerank.md", "chunk_id": "rerank_pos",
+            "score": 0.03, "rerank_score": 6.0,
+            "retrieval_mode": "rerank", "collection": "wijerco_knowledge",
+        },
+    ]
+    out = ca.assemble(chunks, query="curriculum reform")
+    ordered_ids = [c["chunk_id"] for c in out["chunks"]]
+    assert ordered_ids == ["rerank_pos", "rrf1", "web1", "rerank_neg"]

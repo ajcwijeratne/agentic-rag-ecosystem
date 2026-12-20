@@ -285,3 +285,42 @@ def test_high_search_score_alone_never_promotes(iso, monkeypatch):
     result = asyncio.run(consolidation.verify_candidates())
     assert result["promoted"] == 0 and result["unsupported"] == 1
     assert iso.added == []
+
+
+def test_verify_candidates_promotes_when_hybrid_rrf_has_low_rrf_score_and_high_source_score(iso, monkeypatch):
+    """Regression (P0): RRF overwrites hit['score'] to <= 0.0328, which used to
+    fall below VERIFY_MIN_SCORE=0.55 and block all candidate promotion. Verify
+    that underlying dense `source_score` / `dense_score` / `rerank_score` is read
+    so corroborated candidates DO promote."""
+    from orchestrator import operating
+    from memory import consolidation
+
+    true_fact = "Deakin review meetings are held every Tuesday morning"
+    operating.add_project_memory(
+        "Deakin", f"Deakin: {true_fact}",
+        meta={"kind": operating.CANDIDATE_KIND, "entity": "Deakin", "fact": true_fact},
+    )
+    retriever = importlib.import_module("rag.retriever")
+
+    async def _hybrid_rrf_hits(**kw):
+        return [{
+            "score": 0.032787,          # RRF score (~2/61) << 0.55!
+            "rrf_score": 0.032787,
+            "source_score": 0.84,       # Underlying dense cosine similarity
+            "retrieval_mode": "rrf",
+            "text": "Deakin review meetings are held every Tuesday morning at 9am.",
+            "file": "clients/deakin.md",
+        }]
+
+    async def _supported(claim, evidence):
+        assert evidence and "Tuesday morning" in evidence[0]
+        return True
+
+    monkeypatch.setattr(retriever, "search", _hybrid_rrf_hits)
+    monkeypatch.setattr(consolidation, "_entailed", _supported)
+
+    result = asyncio.run(consolidation.verify_candidates())
+    assert result["candidates"] == 1
+    assert result["promoted"] == 1
+    assert result["unsupported"] == 0
+    assert iso.added == [("Deakin", true_fact, "verified:kb:clients/deakin.md")]

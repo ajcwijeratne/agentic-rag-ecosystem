@@ -85,7 +85,7 @@ async def test_index_vault_embeds_only_changed_and_removes_stale(env):
     assert result["chunks_embedded"] == 1
     assert result["chunks_removed"] == 1
     sent = json.loads(embed.calls[0].request.content)["input"]
-    assert sent == ["This note was edited today."]
+    assert sent == ["search_document: This note was edited today."]
     assert json.loads(deleted.calls[0].request.content)["points"] == ["gone-1"]
     assert [p["id"] for p in json.loads(upsert.calls[0].request.content)["points"]] == [edited_id]
 
@@ -133,3 +133,86 @@ async def test_index_vault_includes_extra_dirs_under_their_label(env, monkeypatc
     assert result["extra_dirs"] == {"drive": 1}
     payloads = {p["payload"]["file"]: p["payload"]["source"] for p in json.loads(upsert.calls[0].request.content)["points"]}
     assert payloads == {"note.md": "vault", "drive/WijerCo/Clients/Brief.md": "drive"}
+
+
+@respx.mock
+async def test_top_of_file_insert_does_not_cascade_reembed_unchanged_sections(env):
+    idx, _, vault = env
+    sec_a = "## Section A\n\n" + " ".join(f"alpha{i}" for i in range(40))
+    sec_b = "## Section B\n\n" + " ".join(f"beta{i}" for i in range(40))
+    note = vault / "doc.md"
+    note.write_text(f"{sec_a}\n\n{sec_b}\n", encoding="utf-8")
+
+    respx.get(f"{QD}/collections/{idx.QDRANT_COLLECTION}").mock(return_value=httpx.Response(200, json={"result": {}}))
+    respx.post(f"{QD}/collections/{idx.QDRANT_COLLECTION}/points/scroll").mock(
+        return_value=httpx.Response(200, json={"result": {"points": [], "next_page_offset": None}}))
+    upsert = respx.put(f"{QD}/collections/{idx.QDRANT_COLLECTION}/points").mock(return_value=httpx.Response(200, json={}))
+    _embed_route()
+
+    first = await idx.index_vault(vault)
+    assert first["chunks_embedded"] == 2
+    stored = [
+        {"id": p["id"], "payload": {"text": p["payload"]["text"]}}
+        for p in json.loads(upsert.calls[0].request.content)["points"]
+    ]
+
+    # Now insert a brand-new section at the VERY TOP of doc.md!
+    sec_top = "## New Intro\n\n" + " ".join(f"intro{i}" for i in range(40))
+    note.write_text(f"{sec_top}\n\n{sec_a}\n\n{sec_b}\n", encoding="utf-8")
+
+    respx.post(f"{QD}/collections/{idx.QDRANT_COLLECTION}/points/scroll").mock(
+        return_value=httpx.Response(200, json={"result": {"points": stored, "next_page_offset": None}}))
+    embed2 = _embed_route()
+    embed2.calls.reset()
+    second = await idx.index_vault(vault)
+
+    # Only the 1 new top section is embedded; the 2 existing sections stay untouched!
+    assert second["chunks_total"] == 3
+    assert second["chunks_embedded"] == 1
+    assert second["chunks_unchanged"] == 2
+    assert second["chunks_removed"] == 0
+    assert len(json.loads(embed2.calls[-1].request.content)["input"]) == 1
+
+
+def test_record_run_persists_incremental_delta_stats(monkeypatch, tmp_path):
+    import importlib
+    import rag.indexer as idx
+    idx = importlib.reload(idx)
+    runs_file = tmp_path / "kb_runs.jsonl"
+    monkeypatch.setattr(idx, "KB_RUNS_PATH", runs_file)
+    rec = idx._record_run(
+        "obsidian_vault", docs=12, chunks=50, duration_s=1.4,
+        chunks_embedded=3, chunks_removed=1, chunks_unchanged=47, full=False,
+    )
+    assert rec["chunks_embedded"] == 3
+    assert rec["chunks_removed"] == 1
+    assert rec["chunks_unchanged"] == 47
+    assert rec["full"] is False
+    loaded = idx.last_index_runs()["obsidian_vault"]
+    assert loaded["chunks_embedded"] == 3 and loaded["chunks_unchanged"] == 47
+
+
+@respx.mock
+async def test_trigger_wijerco_index_endpoint_indexes_both_kb_and_agents(env, tmp_path):
+    idx, _, _ = env
+    root = tmp_path / "WijerCo"
+    (root / "KNOWLEDGE BASE").mkdir(parents=True)
+    (root / "KNOWLEDGE BASE" / "offer.md").write_text("WijerCo diagnostic sprint.", encoding="utf-8")
+    (root / "AGENTS" / "departments").mkdir(parents=True)
+    (root / "AGENTS" / "departments" / "content.md").write_text("Content studio role.", encoding="utf-8")
+
+    for coll in (idx.WIJERCO_COLLECTION, idx.WIJERCO_AGENTS_COLLECTION):
+        respx.get(f"{QD}/collections/{coll}").mock(return_value=httpx.Response(200, json={"result": {}}))
+        respx.post(f"{QD}/collections/{coll}/points/scroll").mock(
+            return_value=httpx.Response(200, json={"result": {"points": [], "next_page_offset": None}}))
+        respx.put(f"{QD}/collections/{coll}/points").mock(return_value=httpx.Response(200, json={}))
+    _embed_route()
+
+    req = idx.WijerCoIndexRequest(wijerco_path=str(root), full=True)
+    out = await idx.trigger_wijerco_index(req)
+    assert out["status"] == "ok"
+    assert out["collection"] == idx.WIJERCO_COLLECTION
+    assert out["full"] is True
+    assert "agents" in out
+    assert out["agents"]["collection"] == idx.WIJERCO_AGENTS_COLLECTION
+    assert out["agents"]["files_indexed"] == 1

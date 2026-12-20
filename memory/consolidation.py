@@ -247,6 +247,52 @@ async def _entailed(claim: str, evidence: list[str]) -> bool:
     return verdict.startswith("SUPPORTED")
 
 
+def _verification_score(hit: dict[str, Any]) -> float:
+    """Underlying relevance score for a retrieved hit, on the [0, 1] cosine scale.
+
+    Hybrid search overwrites ``hit["score"]`` with the Reciprocal Rank Fusion
+    score (max ~0.0328 for k=60), while preserving the pre-fusion score in
+    ``source_score`` (and optional cross-encoder logit in ``rerank_score``).
+    Check ``dense_score`` / ``source_score`` first when in RRF/rerank mode,
+    map cross-encoder logits through sigmoid if only ``rerank_score`` is
+    available, and fall back to ``score`` for dense-only results.
+    """
+    import math
+
+    dense = hit.get("dense_score")
+    if dense is not None:
+        return float(dense)
+
+    mode = str(hit.get("retrieval_mode") or "")
+    src = hit.get("source_score")
+    if src is not None:
+        src_f = float(src)
+        # Dense cosine scores live in [-1, 1]; raw BM25 scores are typically > 1.0
+        # (unless normalized). If dense_score wasn't set and source_score looks like
+        # a cosine score (<= 1.0), use it directly.
+        if src_f <= 1.0:
+            return src_f
+
+    rerank = hit.get("rerank_score")
+    if rerank is None:
+        rerank = hit.get("_rerank_score")
+    if rerank is not None:
+        r_f = float(rerank)
+        # Cross-encoder logits are unbounded; map through sigmoid to [0, 1].
+        return 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, r_f))))
+
+    if src is not None:
+        # BM25-only hit without reranker: saturate positive BM25 score onto [0, 1).
+        src_f = float(src)
+        return src_f / (src_f + 1.0) if src_f > 0 else 0.0
+
+    if mode == "rrf":
+        # RRF score without source_score (defensive fallback)
+        return float(hit.get("score") or 0.0)
+
+    return float(hit.get("score") or 0.0)
+
+
 async def verify_candidates(limit: int = 300) -> dict[str, Any]:
     """Promote candidate facts into the semantic store, but only if the KB agrees.
 
@@ -304,7 +350,7 @@ async def verify_candidates(limit: int = 300) -> dict[str, Any]:
             except Exception:
                 continue
             for hit in hits:
-                if float(hit.get("score") or 0.0) < VERIFY_MIN_SCORE:
+                if _verification_score(hit) < VERIFY_MIN_SCORE:
                     continue
                 text = (hit.get("text") or "").strip()
                 if text:

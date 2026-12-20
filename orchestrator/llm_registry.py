@@ -56,6 +56,8 @@ class ModelSpec:
     capabilities:       set[str] = field(default_factory=set)
     requires_env:       str | None = None          # env var key that must be set
     supports_tools:     bool = True                # reliable function/tool calling
+    deprecated:         bool = False               # true for legacy aliases / retiring models
+    replacement_key:    str | None = None          # recommended successor model key
     # A dated price change, (ISO date, input, output): from that day on the
     # new rates apply. Used for introductory prices with a published end.
     price_after:        tuple[str, float, float] | None = None
@@ -112,19 +114,28 @@ class ModelSpec:
 #   DeepSeek   api-docs.deepseek.com/quick_start/pricing (peak rates used;
 #              off-peak is half: outside 01-04 and 06-10 UTC on weekdays)
 #   OpenAI     GPT-4o and GPT-4o mini shut down on 14 Jan 2027 (OpenAI
-#              deprecations page); gpt-4-turbo and o1 were removed here.
-# Claude 4.7 and later count about 30% more tokens for the same text; the
-# usage the API returns is what is billed, so recorded costs stay right.
+#              deprecations page); gpt-4.1 / gpt-4.1-mini are current, while
+#              openai/gpt-4o and openai/gpt-4o-mini remain as backwards-compat
+#              aliases routed to gpt-4.1 / gpt-4.1-mini.
 #
-# The local model is configured, not hardcoded. The registry key stays
-# "ollama/llama3" because memory, the fallback chain and the cost ledger all
-# refer to it by that name; only the model behind it changes.
+# The local model is configured dynamically from env, not frozen at import time.
+# The registry key stays "ollama/llama3" because memory, the fallback chain and
+# the cost ledger all refer to it by that name; only the model behind it changes.
 #   OLLAMA_MODEL         model tag to run (must be pulled on that machine)
 #   OLLAMA_NUM_CTX       context window to request from Ollama
 #   OLLAMA_CAPABILITIES  comma list of task tags the local model may take
 #   LLM_LOCAL_ONLY       1 = never call a cloud provider (independent mode)
-_LOCAL_MODEL_ID = os.getenv("OLLAMA_MODEL", "llama3").strip() or "llama3"
+
 _DEFAULT_LOCAL_CAPS = {"classification", "retrieval", "summary", "fast"}
+
+
+def local_model_id() -> str:
+    """Return the currently configured Ollama model tag from `OLLAMA_MODEL`."""
+    return os.getenv("OLLAMA_MODEL", "llama3").strip() or "llama3"
+
+
+# Module-level compatibility snapshot (updated dynamically via LocalModelSpec).
+_LOCAL_MODEL_ID = local_model_id()
 
 
 def _local_ctx() -> int:
@@ -140,6 +151,45 @@ def _local_caps() -> set[str]:
         return set(_DEFAULT_LOCAL_CAPS)
     caps = {c.strip() for c in raw.split(",") if c.strip()} & ALL_TASK_TAGS
     return caps or set(_DEFAULT_LOCAL_CAPS)
+
+
+class _LocalModelSpec(ModelSpec):
+    """Dynamic ModelSpec for `ollama/llama3` that reads `OLLAMA_MODEL`,
+    `OLLAMA_NUM_CTX`, and `OLLAMA_CAPABILITIES` from `os.environ` at access
+    time, so runtime environment changes take effect without reloading."""
+
+    @property  # type: ignore[override]
+    def model_id(self) -> str:
+        return local_model_id()
+
+    @model_id.setter
+    def model_id(self, value: str) -> None:
+        self._static_model_id = value
+
+    @property  # type: ignore[override]
+    def label(self) -> str:
+        mid = local_model_id()
+        return "Llama 3 8B (local)" if mid == "llama3" else f"{mid} (local)"
+
+    @label.setter
+    def label(self, value: str) -> None:
+        self._static_label = value
+
+    @property  # type: ignore[override]
+    def context_window(self) -> int:
+        return _local_ctx()
+
+    @context_window.setter
+    def context_window(self, value: int) -> None:
+        self._static_ctx = value
+
+    @property  # type: ignore[override]
+    def capabilities(self) -> set[str]:
+        return _local_caps()
+
+    @capabilities.setter
+    def capabilities(self, value: set[str]) -> None:
+        self._static_caps = value
 
 
 def local_only() -> bool:
@@ -162,7 +212,7 @@ def local_only() -> bool:
 MODELS: dict[str, ModelSpec] = {
 
     # ── Tier 0 — Local / Free ─────────────────────────────────────────────
-    "ollama/llama3": ModelSpec(
+    "ollama/llama3": _LocalModelSpec(
         model_id          = _LOCAL_MODEL_ID,
         provider          = "ollama",
         tier              = 0,
@@ -173,10 +223,6 @@ MODELS: dict[str, ModelSpec] = {
         max_output        = 2_048,
         capabilities      = _local_caps(),
     ),
-    # NOTE: phi3 and llama3:70b were removed from the default catalog because
-    # they are not pulled by setup.ps1 (only llama3 + nomic-embed-text are).
-    # Selecting an un-pulled model causes a 404 from Ollama. If you pull them
-    # (`ollama pull phi3`, `ollama pull llama3:70b`), re-add their entries here.
 
     # ── Tier 1 — Budget Cloud ─────────────────────────────────────────────
     "deepseek/deepseek-chat": ModelSpec(
@@ -215,17 +261,32 @@ MODELS: dict[str, ModelSpec] = {
         capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context", "fast"},
         requires_env      = "GOOGLE_API_KEY",
     ),
-    "openai/gpt-4o-mini": ModelSpec(
-        model_id          = "gpt-4o-mini",
+    "openai/gpt-4.1-mini": ModelSpec(
+        model_id          = "gpt-4.1-mini",
         provider          = "openai",
         tier              = 1,
-        label             = "GPT-4o Mini",
-        cost_input_per_m  = 0.15,
-        cost_output_per_m = 0.60,
+        label             = "GPT-4.1 Mini",
+        cost_input_per_m  = 0.40,
+        cost_output_per_m = 1.60,
+        context_window    = 1_000_000,
+        max_output        = 32_768,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "code", "creative", "long_context", "fast"},
+        requires_env      = "OPENAI_API_KEY",
+    ),
+    # Deprecated alias (GPT-4o mini retires 14 Jan 2027); routes to gpt-4.1-mini
+    "openai/gpt-4o-mini": ModelSpec(
+        model_id          = "gpt-4.1-mini",
+        provider          = "openai",
+        tier              = 1,
+        label             = "GPT-4o Mini (deprecated → GPT-4.1 Mini)",
+        cost_input_per_m  = 0.40,
+        cost_output_per_m = 1.60,
         context_window    = 128_000,
         max_output        = 16_384,
         capabilities      = {"classification", "retrieval", "summary", "advisory", "code", "creative", "fast"},
         requires_env      = "OPENAI_API_KEY",
+        deprecated        = True,
+        replacement_key   = "openai/gpt-4.1-mini",
     ),
     "anthropic/claude-haiku-4-5": ModelSpec(
         model_id          = "claude-haiku-4-5-20251001",
@@ -239,7 +300,6 @@ MODELS: dict[str, ModelSpec] = {
         capabilities      = {"classification", "retrieval", "summary", "advisory", "creative", "fast", "long_context"},
         requires_env      = "ANTHROPIC_API_KEY",
     ),
-
     "anthropic/claude-haiku-5-5": ModelSpec(
         model_id          = "claude-haiku-5-5",
         provider          = "anthropic",
@@ -318,17 +378,32 @@ MODELS: dict[str, ModelSpec] = {
         capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
         requires_env      = "ANTHROPIC_API_KEY",
     ),
-    "openai/gpt-4o": ModelSpec(
-        model_id          = "gpt-4o",
+    "openai/gpt-4.1": ModelSpec(
+        model_id          = "gpt-4.1",
         provider          = "openai",
         tier              = 2,
-        label             = "GPT-4o",
-        cost_input_per_m  = 2.50,
-        cost_output_per_m = 10.00,
+        label             = "GPT-4.1",
+        cost_input_per_m  = 2.00,
+        cost_output_per_m = 8.00,
+        context_window    = 1_000_000,
+        max_output        = 32_768,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
+        requires_env      = "OPENAI_API_KEY",
+    ),
+    # Deprecated alias (GPT-4o retires 14 Jan 2027); routes to gpt-4.1
+    "openai/gpt-4o": ModelSpec(
+        model_id          = "gpt-4.1",
+        provider          = "openai",
+        tier              = 2,
+        label             = "GPT-4o (deprecated → GPT-4.1)",
+        cost_input_per_m  = 2.00,
+        cost_output_per_m = 8.00,
         context_window    = 128_000,
         max_output        = 16_384,
         capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
         requires_env      = "OPENAI_API_KEY",
+        deprecated        = True,
+        replacement_key   = "openai/gpt-4.1",
     ),
 
     # ── Tier 3 — Premium ─────────────────────────────────────────────────
@@ -372,14 +447,14 @@ MODELS: dict[str, ModelSpec] = {
 
 
 def available_models() -> dict[str, ModelSpec]:
-    """Return only models whose required env var is set.
+    """Return only non-deprecated models whose required env var is set.
 
     In independent mode (LLM_LOCAL_ONLY=1) only local models are offered, so
     nothing downstream can select a cloud provider.
     """
     if local_only():
-        return {k: v for k, v in MODELS.items() if v.provider == "ollama"}
-    return {k: v for k, v in MODELS.items() if v.is_available()}
+        return {k: v for k, v in MODELS.items() if v.provider == "ollama" and not v.deprecated}
+    return {k: v for k, v in MODELS.items() if v.is_available() and not v.deprecated}
 
 
 def models_by_tier(max_tier: int = 3) -> dict[str, ModelSpec]:
