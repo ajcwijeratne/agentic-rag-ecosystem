@@ -320,6 +320,21 @@ _LOCAL_TOOLS = [
         },
     },
     {
+        "name": "wake_me_later",
+        "description": (
+            "Park a follow-up for later, e.g. to check a result once something has had time to "
+            "finish. It creates one task that Apex picks up after the delay. Max 3 waiting at once."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "note": {"type": "string", "description": "What to do when you wake."},
+                "minutes": {"type": "integer", "description": "Delay, 5 to 10080."},
+            },
+            "required": ["note", "minutes"],
+        },
+    },
+    {
         "name": "get_operating_daily_brief",
         "description": "Return the current daily operating brief: priorities, pending approvals, productions, and project memory.",
         "input_schema": {"type": "object", "properties": {}},
@@ -665,6 +680,10 @@ async def _execute_local_tool(func_name: str, args: dict) -> str:
         except KeyError:
             return json.dumps({"error": "plan not found", "plan_id": plan_id}, ensure_ascii=False)
         return json.dumps(result, ensure_ascii=False)
+
+    if func_name == "wake_me_later":
+        from . import selfwake
+        return json.dumps(selfwake.schedule(str(args.get("note") or ""), int(args.get("minutes") or 0)))
 
     if func_name == "get_operating_daily_brief":
         return json.dumps(operating_store.daily_brief(), ensure_ascii=False)

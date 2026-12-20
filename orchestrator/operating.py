@@ -18,6 +18,8 @@ _DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
 
 PLAN_STATUSES = ("active", "paused", "complete", "archived")
 TASK_STATUSES = ("todo", "doing", "blocked", "waiting_approval", "done", "cancelled")
+from . import selfwake  # noqa: E402
+
 TASK_TYPES = ("agent", "approval", "production", "memory", "manual")
 
 WORKFLOW_TEMPLATES: dict[str, list[dict[str, Any]]] = {
@@ -907,6 +909,8 @@ def recommend_next_action(
         if task["task_id"] in exclude_ids:
             continue
         if task["status"] not in ("todo", "doing", "waiting_approval"):
+            continue
+        if selfwake.not_yet_due(task):
             continue
         planner = (task.get("meta") or {}).get("planner") or {}
         deps = planner.get("depends_on") or []
