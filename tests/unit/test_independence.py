@@ -119,7 +119,9 @@ def test_inbox_rejects_unknown_gate(iso_env):
 def test_daemon_pause_resume_persists(iso_env, monkeypatch):
     from orchestrator import daemon
     monkeypatch.setattr(daemon, "STATE_PATH", iso_env / "daemon_state.json")
+    monkeypatch.setattr(daemon, "LOG_PATH", iso_env / "daemon.jsonl")
     daemon.pause(actor="test")
+    assert (iso_env / "daemon.jsonl").read_text(encoding="utf-8").count('"pause"') == 1
     assert daemon.load_state()["paused"] is True
     daemon.resume(actor="test")
     assert daemon.load_state()["paused"] is False
