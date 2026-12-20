@@ -1046,6 +1046,12 @@ async def _openai_loop(spec, system, user, history, tools, name_map, autonomous:
     # text answer (tools off) so the turn can never dead-end after only searching.
     for i in range(MAX_TOOL_ITERS + 1):
         final_turn = i == MAX_TOOL_ITERS
+        if final_turn:
+            # tool_choice="none" is not enough for Gemini: it answers with one
+            # more tool call and no text, so the turn ends empty. Say it too.
+            messages.append({"role": "user", "content": (
+                "You have used all your tool calls. Do not call any more tools. Using what "
+                "you have already found, write the complete final answer now.")})
         resp = await client.chat.completions.create(
             model=spec.model_id, messages=messages, tools=oai_tools,
             tool_choice="none" if final_turn else "auto", max_tokens=spec.max_output,
