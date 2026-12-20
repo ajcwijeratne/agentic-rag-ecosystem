@@ -5221,8 +5221,8 @@ function TodayBlocks({ t, setView }){
     catch(e){ setStarted(o=>({...o,[row.key]:'error'})); }
   };
   const goBtn=row=>{ const st=started[row.key];
-    return <button className="td-go" disabled={st==='starting'} title={st==='error'?'Could not start it. Try again.':'Draft a first output for this'}
-      onClick={()=>go(row)}>{st==='starting'?'Starting…':st==='started'?'Open':st==='error'?'Retry':(row.kind==='sched'?'Prep':'Start')}</button>; };
+    return <button className="td-go" disabled={st==='starting'} title={st==='error'?'Could not start it. Try again.':(row.kind==='sched'?'A meeting gets prep from your notes and emails; a task in the calendar is done like any other task':'Draft a first output for this')}
+      onClick={()=>go(row)}>{st==='starting'?'Starting…':st==='started'?'Open':st==='error'?'Retry':'Start'}</button>; };
   const openPop=row=>({role:'button', tabIndex:0, className:'td-main', onClick:()=>setPop(row),
     onKeyDown:e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); setPop(row); } }});
   const recAdv=rec=> advanced && (rec.source_item_id||rec.link) ? <div className="td-adv">{rec.source_item_id}{rec.link?<> · <a href={rec.link} target="_blank" rel="noreferrer">open</a></>:null}</div> : null;

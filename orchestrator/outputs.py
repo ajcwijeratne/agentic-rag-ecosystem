@@ -386,6 +386,16 @@ def _activity_line(ev: dict[str, Any]) -> str:
     return f"- {_TOOL_SAYS.get(ev.get('tool'), 'Using ' + str(ev.get('tool')))}: {str(what)[:140]}"
 
 
+def _note_context(chunks: list) -> None:
+    """Tell the Guard what classes of data the caller's context holds."""
+    try:
+        from .guard import note_context
+
+        note_context(chunks)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _department(text: str) -> str:
     try:
         from .wijerco_router import classify_intent
@@ -430,6 +440,7 @@ class DraftJob:
     extra: dict[str, Any] = field(default_factory=dict)   # e.g. the Daily Planner task it came from
     tools: tuple[str, ...] = ()       # set: a concierge task, drafted with these tools (web search)
     playbook: str = ""                # its concierge playbook
+    context: list = field(default_factory=list)   # context found by the caller (meeting notes, emails)
 
     @property
     def running(self) -> bool:
@@ -495,7 +506,9 @@ class DraftJob:
                 await self._run_with_tools()
                 return
             self.department = _department(self.req.request)
-            context = await _retrieve(self.req.request)
+            context = list(self.context) + await _retrieve(self.req.request)
+            if self.context:
+                _note_context(self.context)
             system = _system_prompt(self.req, self.department, context)
             async for event in _stream(self.req.request, system, _history(self.session_id)):
                 token = event.get("token") or ""
@@ -616,7 +629,7 @@ def running_count() -> int:
 
 def start(req: DocRequest, source: str = "chat", session_id: str = "",
           extra: dict[str, Any] | None = None, tools: tuple[str, ...] = (),
-          playbook: str = "") -> DraftJob:
+          playbook: str = "", context: list | None = None) -> DraftJob:
     """Create the note and start drafting into it in the background.
     With tools, the draft runs through the tool loop (a concierge task)."""
     _prune()
@@ -625,7 +638,7 @@ def start(req: DocRequest, source: str = "chat", session_id: str = "",
     oid = new_id(req.title)
     job = DraftJob(id=oid, req=req, source=source, session_id=session_id,
                    created=datetime.now().isoformat(timespec="seconds"), extra=dict(extra or {}),
-                   tools=tuple(tools), playbook=playbook)
+                   tools=tuple(tools), playbook=playbook, context=list(context or []))
     _JOBS[oid] = job
     job.save()                                   # the file exists before the first token
     job.task = asyncio.create_task(job.run())
