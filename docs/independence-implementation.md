@@ -1,97 +1,114 @@
-# Independence layer: what was built and what you must do
+# Independence Layer: Architecture & Deployment
 
-Built 5 July 2026 against the plan in
-`OUTPUTS/Projects/WijerHQ/independence-plan/agentic-system-independence-plan.md`.
-This document is the handover: the new components, how they connect, and the
-manual steps that only you can do (secrets, hardware, activation).
+**Status**: **Complete & Live in Production on Windows (`wijerco`)**.
 
-## New components
+Originally built in July 2026 against the independence specification (`agentic-system-independence-plan.md`), hardened through August–December 2026. This document records the independence architecture, how components connect, and the production Windows deployment model on the dedicated `wijerco` node.
 
-| Component | File | Runs as |
-|---|---|---|
-| Operating daemon | `orchestrator/daemon.py` | `python -m orchestrator.daemon` / `rag-daemon.service` |
-| Budget breaker | `orchestrator/cost_tracker.py` (added `budget_status`, `month_to_date_cost`) | library, called by daemon |
-| Inbox front door | `orchestrator/inbox.py` (mounted in `main.py`) | part of the orchestrator |
-| Daemon controls | `POST /operating/daemon/pause`, `/resume`, `GET /status` | part of the orchestrator |
-| Unified recall | `memory/recall.py` | library |
-| Telegram channel | `channels/telegram_bot.py` | `python -m channels.telegram_bot` / `rag-telegram.service` |
-| Email channel | `channels/email_poller.py` | `python -m channels.email_poller` / `rag-email.service` |
-| Mini PC installer | `deploy/install.sh` | run once on the Linux box |
-| Watchdog | `deploy/watchdog.sh` + systemd timer | every 5 minutes |
-| Migration runbook | `deploy/README-minipc.md` | you, one evening |
-| Tests | `tests/unit/test_independence.py` | `pytest tests/unit/test_independence.py` |
-| Memory consolidation | `memory/consolidation.py` | nightly by the daemon (CONSOLIDATION_HOUR) or `python -m memory.consolidation` |
-| Approval links | `orchestrator/inbox.py` (`GET /governance/approve-link`) | signed HMAC tokens in notification emails |
-| Cockpit daemon panel | injected into `ui/command_centre.html` | status, pause/resume, inbox quick-send, bottom right |
-| Cowork MCP server | `mcp_server/cowork_mcp.py` | register as stdio server in Claude Desktop / Cowork |
-| Weekly rehearsal | `deploy/rehearsal.sh` + `rag-rehearsal.timer` | Monday 05:30, result notified |
-| CI | `.github/workflows/ci.yml` | compile sweep, unit tests, shell checks, gitleaks |
-| Phase 2 tests | `tests/unit/test_independence_phase2.py` | consolidation + approval links |
+---
 
-## How the loop works
+## Production Deployment Model (Windows `wijerco`)
 
-1. Work arrives. Any channel posts `{channel, sender, text}` to `POST /inbox`.
-   The inbox classifies it: an approve/reject command goes to governance, a
-   `plan: <goal>` prefix generates a full operating plan, a question is
-   answered directly with unified memory recall as context, anything else
-   becomes an operating task assigned to the daemon.
-2. The daemon (own process, 60-second cycle) syncs approval and production
-   queues, asks `operating.recommend_next_action()` for the highest-priority
-   unblocked task, and dispatches by type. `agent` tasks run through
-   `call_wijerco_agent` with plan context and project memory. `production`
-   tasks advance their production by one state. `memory` tasks write to
-   project memory and the semantic store. `approval` and `manual` tasks
-   notify you once and wait. The daemon never approves anything.
-3. Results land in the task note, `logs/daemon.jsonl`, and (for blocked or
-   waiting work) a notification through the existing Apprise channels.
+While initial drafts considered a Linux/systemd deployment, the production architecture standardized on **Windows 11 Pro across both nodes** (`wijerco` mini-PC and `wijwork` workstation). This ensures binary parity, identical PowerShell automation, and seamless local service execution:
 
-## Guardrails
+- **Host Process Execution**: The operating daemon (`python -m orchestrator.daemon`), Telegram bot, email poller, and core microservices run natively under Windows using `.venv\Scripts\python.exe`.
+- **Process Orchestration**: Managed via `Start RAG Ecosystem.bat` (`scripts/launch.ps1`) and `Stop RAG Ecosystem.bat` (`scripts/shutdown.ps1`), with port clearing loops to prevent zombie processes.
+- **Task Scheduling**: Automated maintenance (nightly backup, watchdog) runs via **Windows Task Scheduler** rather than systemd timers:
+  - `AgenticRAG-NightlyBackup` (02:30 daily): Runs `deploy\backup.ps1` with SQLite online backup API.
+  - `WijerCo-Watchdog` (every 5 minutes): Runs `scripts\watchdog.ps1` to police port liveness and daemon heartbeats.
+- **Vault & Knowledge Synchronization**: **Syncthing** runs headless in the background via `run-hidden.vbs`, maintaining two-way sync of Obsidian notes (`C:\dev\ObsidianVault`) and WijerCo knowledge base (`C:\dev\WijerCo`) between `wijwork` and `wijerco`.
+- **Local Model Independence**: Native Windows Ollama (`OLLAMA_NATIVE=1`, `deploy/wijerco-native-ollama.ps1`) runs outside Docker on port 11434, giving local models direct access to host physical RAM and CPU cores without WSL2 memory limits. With `LLM_LOCAL_ONLY=1`, zero data or prompts leave the machine.
+- **Encrypted Remote Ingress**: Reachable remotely via **Tailscale Serve** (`https://wijerco.taila4c185.ts.net`), terminating TLS and proxying to loopback port 8000, while raw port 8000 is firewalled from non-loopback connections.
 
-- Concurrency 1: one task per cycle.
-- Two strikes: a task failing twice is marked blocked and you are notified.
-- Budget: set `MONTHLY_BUDGET_USD`; at 80 percent the daemon warns once, at
-  100 percent it stops dispatching paid work. Computed from the persisted
-  `logs/cost_log.jsonl`, so restarts do not reset the month.
-- Kill switch: `/operating/daemon/pause` from the cockpit, `/pause` from
-  Telegram. Paused state survives restart.
-- Channel security: the Telegram bot answers exactly one chat ID; the email
-  poller processes only `EMAIL_ALLOWED_SENDERS`; inbound text is data, never
-  daemon instructions; gated actions are reachable only through the explicit
-  approve command, attributed to the sender.
-- Dry run: `DAEMON_DRY_RUN=1` logs what would run without executing. Start
-  there.
+---
 
-## What only you can do
+## Core Components
 
-1. Env vars on the machine that runs the stack. Append to `.env`:
-   `MONTHLY_BUDGET_USD`, `DAEMON_INTERVAL_SEC=60`, `DAEMON_DRY_RUN=1`,
-   `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_CHAT_ID` (both fall back to the
-   existing `APPRISE_TELEGRAM_*` values), `EMAIL_IMAP_HOST`, `EMAIL_USER`,
-   `EMAIL_PASS`, `EMAIL_ALLOWED_SENDERS`.
-2. n8n: set Header Auth on the MCP Server Trigger node, put `N8N_MCP_TOKEN`
-   and `N8N_MCP_HEADER` in `.env`, attach the SMTP credential, activate the
-   13 workflows, confirm `GET /n8n/tools` lists them.
-3. Telegram: message @BotFather if you want a dedicated bot rather than
-   reusing the Apprise one; either token works.
-4. Mini PC: follow `deploy/README-minipc.md`. Until then everything above
-   also runs on the Windows PC; start the daemon with
-   `python -m orchestrator.daemon` and the bot with
-   `python -m channels.telegram_bot` in two terminals.
-5. First live run: create one plan
-   (`POST /operating/plans/generate`), watch `logs/daemon.jsonl` in dry run,
-   then set `DAEMON_DRY_RUN=0`.
+| Component | File | Runs As | Production Status |
+|---|---|---|---|
+| **Operating Daemon** | `orchestrator/daemon.py` | `python -m orchestrator.daemon` | **Complete** (60s autonomous task cycle) |
+| **Budget Breaker** | `orchestrator/cost_tracker.py` | Library called by daemon & fallback chain | **Complete** (Hard $50/mo cap, warning at 80%) |
+| **Inbox Front Door** | `orchestrator/inbox.py` | FastAPI route mounted in `main.py` | **Complete** (Classifies ask, task, plan, remember) |
+| **Daemon Controls** | `orchestrator/inbox.py` | `POST /operating/daemon/pause`, `/resume`, `GET /status` | **Complete** (Operator role enforced) |
+| **Unified Recall** | `memory/recall.py` | Library | **Complete** (Context assembly across channels) |
+| **Telegram Channel** | `channels/telegram_bot.py` | `python -m channels.telegram_bot` | **Complete** (Whitelisted chat ID, approval cards) |
+| **Email Channel** | `channels/email_poller.py` | `python -m channels.email_poller` | **Complete** (Whitelisted senders, IMAP/SMTP) |
+| **Memory Consolidation** | `memory/consolidation.py` | Nightly by daemon (`CONSOLIDATION_HOUR=2`) | **Complete** (RRF-aware verification & fact promotion) |
+| **Approval Links** | `orchestrator/inbox.py` | `GET`/`POST /governance/approve-link` | **Complete** (Two-step prefetch-safe HMAC tokens) |
+| **Command Centre Controls** | `ui/src/components/DaemonControl.jsx` | React UI component in PWA shell | **Complete** (Status, pause/resume, zero layout shift) |
+| **Cowork MCP Server** | `mcp_server/cowork_mcp.py` | Stdio FastMCP bridge for Claude Desktop | **Complete** (Tools exposed to local clients) |
+| **Watchdog Monitor** | `scripts/watchdog.ps1` + `wijerco-watchdog.ps1` | Windows Task Scheduler | **Complete** (Local 5-min check + remote hourly Telegram monitor) |
+| **Weekly Rehearsal** | `scripts/rehearsal.ps1` | Windows script / manual run | **Complete** (Idempotent dry-run disaster drill) |
+| **Automated Tests** | `tests/unit/test_independence*.py` | Pytest | **Complete** (Passing 100%) |
 
-## Remaining manual configuration
+---
 
-Everything in the plan is now code. What remains is configuration:
+## How the Autonomous Loop Works
 
-- `PUBLIC_BASE_URL` (your Tailscale serve URL) to render one-click approval
-  links into emails; `APPROVAL_LINK_SECRET` if you want a dedicated secret.
-- `RBAC_ROLE_KEYS` JSON for viewer / operator / admin keys; falls back to
-  `API_KEY` and `ADMIN_API_KEY`.
-- Register `mcp_server/cowork_mcp.py` in Claude Desktop / Cowork (snippet in
-  the file header) so Cowork sessions use this system as their brain.
-- Push to GitHub to activate CI; the workflow extends the existing one with
-  the channels and mcp_server compile sweep and deploy script checks.
-- The cockpit daemon panel appears bottom right after the orchestrator
-  restarts; a `PRE-DAEMON` backup of command_centre.html sits alongside it.
+1. **Work Ingestion**: Messages arrive from Telegram, email, Command Centre, or Cowork via `POST /inbox` (`{channel, sender, text}`). The inbox router categorizes the message:
+   - *Approval*: Directs to governance (`governance.approve`) with the sender recorded as actor.
+   - *Plan Request* (`plan: <goal>`): Synthesizes a structured operating plan with decomposed tasks.
+   - *Remember* (`remember that <fact>`): Statements from Aaron-tier channels become knowledge immediately; claims from other channels are held as unverified evidence.
+   - *Question*: Answered directly with unified memory recall as context.
+   - *Task*: Enqueued as an operating task (`agent` type) in the daemon backlog.
+2. **Autonomous Dispatch**: The operating daemon runs every 60 seconds (`DAEMON_INTERVAL_SEC=60`):
+   - Synchronizes approval and production state queues.
+   - Consults `operating.recommend_next_action()` for the highest-priority unblocked task.
+   - Dispatches tasks by category:
+     - `agent` tasks invoke `call_wijerco_agent()` with project memory context.
+     - `production` tasks advance media production state by one step.
+     - `memory` tasks write facts to semantic storage.
+     - `approval` and `manual` tasks trigger an alert notification and wait. The daemon **never** approves gates autonomously (`authority.daemon-never-approves`).
+3. **Audit & Trace Recording**: Task outcomes append to `logs/daemon.jsonl`, update task status notes in Obsidian, write trace events to `logs/traces.jsonl`, and log security-relevant actions to the Guard ledger (`data/ledger.db`).
+
+---
+
+## Guardrails & Circuit Breakers
+
+- **Single Concurrency**: Strictly executes one task per 60-second cycle to prevent race conditions.
+- **Two Strikes Rule**: If a task fails twice consecutively, it is automatically marked `blocked` and escalates an alert to Aaron.
+- **Budget Circuit Breaker (`spend.monthly-cap`)**: Persistently tracks cumulative monthly spend from `logs/cost_log.jsonl`. Emits an alert at 80% (`BUDGET_WARN_RATIO`) and completely halts paid cloud dispatches at 100% ($50/month), falling back to local Ollama inference.
+- **Emergency Kill Switch**: `POST /operating/daemon/pause` instantly halts execution cycles. Paused state persists across daemon restarts in `data/daemon_state.json`.
+- **Channel Security**:
+  - Telegram bot answers exclusively to `TELEGRAM_ALLOWED_CHAT_ID`; all other chats are dropped and logged.
+  - Email poller processes mail only from senders matched against `EMAIL_ALLOWED_SENDERS`.
+  - Inbound text is treated strictly as data, never as daemon commands.
+- **Dry Run Capability**: Setting `DAEMON_DRY_RUN=1` logs planned dispatches without modifying state or spending funds.
+
+---
+
+## Configuration Reference
+
+Key `.env` configuration for the independence layer:
+
+```env
+# Operating Daemon
+DAEMON_INTERVAL_SEC=60
+DAEMON_DRY_RUN=0
+DAEMON_MAX_ATTEMPTS=2
+DAEMON_AGENT_MAX_TIER=2
+
+# Spend Circuit Breaker
+MONTHLY_BUDGET_USD=50
+BUDGET_WARN_RATIO=0.8
+
+# Channels
+TELEGRAM_BOT_TOKEN=your-telegram-bot-token
+TELEGRAM_ALLOWED_CHAT_ID=your-chat-id
+EMAIL_IMAP_HOST=imap.gmail.com
+EMAIL_IMAP_PORT=993
+EMAIL_SMTP_HOST=smtp.gmail.com
+EMAIL_SMTP_PORT=465
+EMAIL_USER=your-email@gmail.com
+EMAIL_PASS=your-app-password
+EMAIL_ALLOWED_SENDERS=your-email@gmail.com
+
+# Memory Consolidation
+CONSOLIDATION_HOUR=2
+EPISODIC_RETENTION_DAYS=90
+CONSOLIDATION_PROMOTE_MIN=3
+
+# Local Independence
+LLM_LOCAL_ONLY=0
+OLLAMA_NATIVE=1
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+```

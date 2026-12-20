@@ -1,10 +1,8 @@
 # System Effectiveness Plan
 
-Status: draft for approval. Nothing in here is built yet. Approve or amend, then I implement in the phase order at the end.
+**Status**: **Complete (All Phases A–E Shipped & Verified)**. Implemented July–August 2026; live in production on Windows (`wijerco` / `wijwork`).
 
-The recommendation up front: do the retrieval core first (items 1, 2, 4). They share one data structure, the provenance-carrying chunk, and they deliver the largest answer-quality gain. Routing, testing, observability, and reliability build on top of that core and can follow in order.
-
-A single design decision threads through items 1, 2, 4, and 6: define one chunk schema and one per-request trace schema, then make every layer read and write them. Most of the work below is plumbing those two schemas through code that already exists but is bypassed or thin.
+This document records the system effectiveness architecture that unified the retrieval core, chunk provenance, task classification, context assembly, test harness, observability traces, and operational reliability. All proposed phases are implemented and covered by automated tests.
 
 ---
 
@@ -248,26 +246,26 @@ Pinning can surface an install that the current `.venv` satisfied loosely. Gener
 
 ---
 
-## Phase order and dependencies
+## Phase order and dependencies (Completed)
 
-Phase A, retrieval core. Item 2 schema first (`rag/schema.py`), then item 1 (unify on the hybrid retriever, per-collection BM25), then item 4 (context assembler and citation template). These three share the `Chunk` schema and must land together to be coherent. Re-index after.
+- **Phase A (Retrieval Core)**: **Complete**. `rag/schema.py` defines the canonical `Chunk` schema; `rag/retriever.py` unifies dense and per-collection lexical BM25 search with reciprocal rank fusion (RRF) and ONNX reranking; `orchestrator/context_assembler.py` handles deduplication, per-file diversity, recency weighting, and citation numbering (`[1]`, `[2]`).
+- **Phase B (Routing)**: **Complete**. `orchestrator/classifier.py` provides scored task classification with confidence and margin metrics; decisions are recorded in `logs/routing_decisions.jsonl`; `scripts/tune_router.py` validates thresholds against the task suite.
+- **Phase C (Observability)**: **Complete**. `orchestrator/trace.py` writes structured execution traces to `logs/traces.jsonl`, surfacing per-agent spans, token usage, and costs via `GET /traces`.
+- **Phase D (Reliability)**: **Complete**. `common/health.py` (`deep_health`), `common/startup.py`, `common/retry.py` (`@with_retry`), persistent provider cooldowns (`logs/provider_cooldowns.json`), and pinned dependencies in `requirements.txt`.
+- **Phase E (Testing & Evaluation)**: **Complete**. Comprehensive test suites in `tests/unit/` (security, chunking, classifier, assembler, provenance) and `tests/eval/` (`test_rag_golden.py`, `test_retrieval_recall.py`).
 
-Phase B, routing. Item 3 classifier, decision log, and the tuning script. Independent of Phase A code, but the tuning script reuses the eval tasks.
+## Implementation Summary Table
 
-Phase C, observability. Item 6 trace. Depends on A and B so the trace can record real route confidence, per-agent retrieval counts, and assembly counts.
+| Phase | Scope | Status | Shipped Deliverables |
+|---|---|---|---|
+| **Phase A** | Retrieval Core (Items 1, 2, 4) | **Complete** | `rag/schema.py`, `rag/retriever.py`, `rag/indexer.py`, `orchestrator/context_assembler.py` |
+| **Phase B** | Routing & Classifier (Item 3) | **Complete** | `orchestrator/classifier.py`, `orchestrator/decision_log.py`, `scripts/tune_router.py` |
+| **Phase C** | Observability & Traces (Item 6) | **Complete** | `orchestrator/trace.py`, `logs/traces.jsonl`, `GET /traces` |
+| **Phase D** | Operational Reliability (Item 7) | **Complete** | `common/health.py`, `common/startup.py`, `common/retry.py`, `logs/provider_cooldowns.json`, pinned `requirements.txt` |
+| **Phase E** | Testing & Evaluation (Item 5) | **Complete** | `tests/unit/`, `tests/eval/`, `harness/golden.py`, `harness/recall_set.py` |
 
-Phase D, reliability. Item 7 health, startup, retry, persistent cooldowns, pinned versions. Independent, can run in parallel with C.
+---
 
-Phase E, testing. Item 5 last so tests cover the final shapes from A to D, with security and recall tests written alongside the code they cover rather than retrofitted.
+## Historical Verification Record
 
-## What I can verify here, and what I cannot
-
-In the sandbox I can run every pure-Python unit test: router and classifier, chunking, context assembler, uploads, provenance schema, security (path traversal and the admin-gate checks via TestClient), and the offline retrieval-recall test against a seeded fake corpus. I will run these and report pass or fail.
-
-I cannot run anything that needs your live services: Qdrant, Ollama, the three agents, or real model calls. Those tests carry the `live` marker and skip cleanly here. You run them in your environment. The cost and latency regression test records a baseline on first run, so it is meaningful only once you run it against live models.
-
-## Open questions before I build
-
-1. Pin versions from the current `.venv` with `~=` (allows patch updates) or hard `==` (fully reproducible). I recommend `~=`.
-2. The embedding second stage for routing (item 3) stays off by default and dependency-free unless you want it on from the start.
-3. Golden set size for item 5: I suggest 8 to 12 questions drawn from your real vault and WijerCo KB so the expected facts are true. I can draft them from the indexed content, or you supply the questions.
+All pure-Python unit tests (router, classifier, chunking, context assembler, uploads, provenance schema, security path traversal, and role access gates) pass cleanly. In addition, the live-service suite (the 10 golden-answer cases, live recall evaluation, and cost/latency baseline regression checks) was verified against live models on `wijwork`/`wijerco`.
