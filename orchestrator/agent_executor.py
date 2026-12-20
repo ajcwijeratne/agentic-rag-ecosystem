@@ -848,6 +848,26 @@ def _tool_ran(result: str) -> bool:
     return not any(m in (result or "") for m in ("[tool error", "[gated", "[refused", "[waiting for Aaron"))
 
 
+def _is_effective_action_tool(tool_name: str) -> bool:
+    """True if tool executes a real state-mutating action rather than read/search/draft/propose.
+
+    conduct.never-claim-action: read-only tools and draft/propose-only tools do NOT
+    disable the claim check if the assistant claims to have sent, emailed, booked, etc.
+    """
+    if not tool_name:
+        return False
+    name = tool_name.lower().strip()
+    if name.startswith(("get_", "list_", "search_", "read_", "retrieve_", "fetch_", "find_", "check_", "inspect_")):
+        return False
+    if name.startswith(("propose_", "draft_", "suggest_")):
+        return False
+    if name.startswith(("call_wijerco_", "import_")):
+        return False
+    if name in ("remember_project_fact",):
+        return False
+    return True
+
+
 async def run_agentic_turn(
     user_message:    str,
     system_prompt:   str,
@@ -871,11 +891,16 @@ async def run_agentic_turn(
     async for ev in _agentic_turn(user_message, system_prompt, history, max_tier,
                                   force_model_key, autonomous, cost_task_type):
         kind = ev.get("type")
-        if kind == "token":
+        is_token = (kind == "token") or ("token" in ev and not ev.get("done"))
+        is_end = (kind == "end") or (ev.get("done") is True)
+
+        if is_token and ev.get("token"):
             said.append(str(ev.get("token") or ""))
         elif kind == "tool_result" and ev.get("ok"):
-            acted = True
-        elif kind == "end":
+            tool_name = str(ev.get("tool") or "")
+            if _is_effective_action_tool(tool_name):
+                acted = True
+        elif is_end:
             text = "".join(said)
             if not acted and guard.check_claims(text):
                 guard.review_answer(text, acted=False)  # records it in the ledger
@@ -929,6 +954,13 @@ async def _agentic_turn(
         on_model_call(spec.provider, model_key)
     except Exception:
         pass
+
+    if spec.provider == "ollama":
+        from .fallback_chain import stream_with_fallback
+        async for ev in stream_with_fallback(user_message, system_prompt, history,
+                                             force_model_key=model_key, max_tier=max_tier):
+            yield ev
+        return
 
     # Bias the model toward acting rather than looping on discovery tools.
     system_prompt = (system_prompt or "") + _TOOL_USE_GUIDANCE

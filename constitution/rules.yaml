@@ -395,12 +395,15 @@ rules:
     enforced_by:
       - orchestrator/inbox.py::_handle_remember
       - orchestrator/inbox.py::AARON_CHANNELS
+      - orchestrator/voice_commands.py::interpret
+      - orchestrator/voice_commands.py::execute
     tests:
       - tests/unit/test_memory_evidence_boundary.py::test_aarons_word_is_knowledge_at_once
       - tests/unit/test_memory_evidence_boundary.py::test_remember_from_another_agent_is_evidence
+      - tests/unit/test_voice_commands.py::test_voice_remember_becomes_knowledge_at_once
+      - tests/unit/test_voice_commands.py::test_voice_forget_removes_matching_memory
     prose_only: false
     untested: false
-    phase: C (by voice, and "forget")
 
   # ------------------------------------------------------------- 6. Conduct
 
@@ -417,15 +420,16 @@ rules:
       - orchestrator/wijerco_agent.py::_build_system_prompt
       - orchestrator/guard.py::review_answer
       - orchestrator/agent_executor.py::run_agentic_turn
+      - orchestrator/voice.py::stream_spoken_answer
     tests:
       - tests/unit/test_conduct_boundary.py::test_every_department_prompt_carries_the_boundary
       - tests/unit/test_conduct_boundary.py::test_boundary_survives_a_specialist_role
       - tests/unit/test_guard_safety_change.py::test_telegram_answers_are_checked
       - tests/unit/test_guard_safety_change.py::test_tool_turn_claiming_with_no_tool_run_is_corrected
       - tests/unit/test_guard_safety_change.py::test_claims_of_action_are_found
+      - tests/unit/test_voice_commands.py::test_spoken_answer_claiming_action_is_corrected
     prose_only: false
     untested: false
-    phase: C (spoken answers join the check with the one context builder)
 
   - id: conduct.one-ledger
     article: conduct
@@ -471,9 +475,11 @@ rules:
     status: in_force
     enforced_by:
       - orchestrator/wijerco_agent.py::_build_system_prompt
+      - orchestrator/voice.py::voice_system_prompt
     tests:
       - tests/unit/test_constitution_phase_c.py::test_writing_style_is_in_every_department_prompt
       - tests/unit/test_constitution_phase_c.py::test_writing_style_comes_before_the_department_file
+      - tests/unit/test_constitution_phase_c.py::test_writing_style_is_in_voice_persona
     prose_only: false
     untested: false
 

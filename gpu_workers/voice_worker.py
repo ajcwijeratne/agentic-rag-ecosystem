@@ -36,15 +36,17 @@ import uuid
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
+from common.security import require_api_key, confine_to_roots
 
+HOST = os.getenv("HOST", os.getenv("VOICE_WORKER_HOST", "127.0.0.1"))
 PORT = int(os.getenv("VOICE_WORKER_PORT", "8020"))
 OUT_DIR = Path(os.getenv("VOICE_OUT_DIR", str(Path(__file__).parent / "output")))
 REF_AUDIO = os.getenv("VOICE_REF_AUDIO", "")
 REF_TEXT = os.getenv("VOICE_REF_TEXT", "")
 
-app = FastAPI(title="Free voice-clone worker (F5-TTS)")
+app = FastAPI(title="Free voice-clone worker (F5-TTS)", dependencies=[Depends(require_api_key)])
 
 
 class GenerateRequest(BaseModel):
@@ -84,9 +86,14 @@ def generate(req: GenerateRequest) -> dict:
         raise HTTPException(status_code=400, detail="text is required")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    name = req.filename or f"voice-{uuid.uuid4().hex[:12]}.wav"
-    if not name.endswith(".wav"):
-        name += ".wav"
+    if req.filename:
+        if Path(req.filename).is_absolute() or ".." in Path(req.filename).parts:
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        name = req.filename if req.filename.endswith(".wav") else req.filename + ".wav"
+        out_path = confine_to_roots(OUT_DIR / name, [OUT_DIR])
+    else:
+        name = f"voice-{uuid.uuid4().hex[:12]}.wav"
+        out_path = OUT_DIR / name
 
     # f5-tts_infer-cli writes into an output dir; render into a temp dir and
     # move the result so concurrent requests cannot collide.
@@ -121,4 +128,4 @@ def generate(req: GenerateRequest) -> dict:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=os.getenv("VOICE_WORKER_HOST", "0.0.0.0"), port=PORT)
+    uvicorn.run(app, host=HOST, port=PORT)

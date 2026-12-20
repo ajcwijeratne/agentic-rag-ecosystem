@@ -121,20 +121,36 @@ VOICE_ESSENTIAL_AGENTS: tuple = tuple(
 VOICE_ESSENTIAL_TIMEOUT_S: float = float(os.getenv("VOICE_ESSENTIAL_TIMEOUT_S", "15.0"))
 
 
+def load_writing_style() -> str:
+    """Load Aaron's anti-ai-writing-style file if available."""
+    try:
+        from .wijerco_agent import _read_wijerco_file, _read_workforce_file
+        style = _read_wijerco_file("ABOUT ME", "anti-ai-writing-style.md") or _read_workforce_file("ABOUT ME", "anti-ai-writing-style.md")
+        if style:
+            return style.strip()
+    except Exception:
+        pass
+    return ""
+
+
 def voice_system_prompt() -> str:
     """The framing sent with every spoken turn."""
-    if VOICE_PERSONA:
-        return VOICE_PERSONA
-    return (
-        f"You are {VOICE_ASSISTANT_NAME}, Aaron's voice assistant. This answer "
-        f"will be read aloud, so reply in at most {VOICE_MAX_SENTENCES} short "
-        "sentences of plain spoken English. No markdown, no bullet points, no "
-        "headings, no code blocks, no URLs — they are unreadable aloud. Lead "
-        "with the answer itself rather than restating the question. If the "
-        "honest answer is that you do not know, say so briefly. If the full "
-        "answer genuinely needs more detail, give the short version and say it "
-        "is on screen."
-    )
+    base = VOICE_PERSONA
+    if not base:
+        base = (
+            f"You are {VOICE_ASSISTANT_NAME}, Aaron's voice assistant. This answer "
+            f"will be read aloud, so reply in at most {VOICE_MAX_SENTENCES} short "
+            "sentences of plain spoken English. No markdown, no bullet points, no "
+            "headings, no code blocks, no URLs - they are unreadable aloud. Lead "
+            "with the answer itself rather than restating the question. If the "
+            "honest answer is that you do not know, say so briefly. If the full "
+            "answer genuinely needs more detail, give the short version and say it "
+            "is on screen."
+        )
+    style = load_writing_style()
+    if style:
+        return f"{base}\n\nWriting style:\n{style}"
+    return base
 
 _ws_url = VOICE_SERVICE_URL.replace("https://", "wss://").replace("http://", "ws://")
 VOICE_WS_URL: str = f"{_ws_url.rstrip('/')}/ws/transcribe"
@@ -373,7 +389,7 @@ async def _run_hybrid(
             return {"session_id": session_id, "query": query, **seen}
 
     history = [{"role": "system", "content": voice_system_prompt()}] if spoken else []
-    return await run_hybrid(
+    res = await run_hybrid(
         HybridRequest(
             query=query,
             session_id=session_id,
@@ -381,6 +397,10 @@ async def _run_hybrid(
             conversation_history=history,
         )
     )
+    if spoken and isinstance(res, dict) and res.get("answer"):
+        from . import guard
+        res["answer"] = guard.review_answer(res["answer"], acted=False, route="voice")
+    return res
 
 
 @router.post("/ask", dependencies=[Depends(require_role("operator"))])
@@ -565,6 +585,12 @@ async def stream_spoken_answer(query: str, session_id: str, force_route: str | N
         spoken_index += 1
 
     answer = cap_sentences(full.strip(), VOICE_MAX_SENTENCES)
+    from . import guard
+    reviewed = guard.review_answer(answer, acted=False, route="voice")
+    if reviewed != answer:
+        answer = reviewed
+        yield {"type": "speak", "text": "Note: I have not actually performed any external action.", "index": spoken_index}
+        spoken_index += 1
     measured = timer.finish(answer, model_key, spoken_index)
     add_voice_turn(session_id, query, answer, model_key, cost)
     yield {
@@ -786,28 +812,30 @@ async def voice_ws(client: WebSocket):
 
     async def answer_utterance(text: str, turn_no: int, send) -> None:
         """Run one spoken utterance through the pipeline, as turn `turn_no`."""
-        try:
-            await send({"type": "thinking", "query": text, "session_id": session_id})
+        from . import guard
+        with guard.scope(f"voice:turn:{turn_no}"):
+            try:
+                await send({"type": "thinking", "query": text, "session_id": session_id})
 
-            # Commands and screen questions resolve immediately and have nothing
-            # to stream, so they answer in one event as before.
-            direct = await _direct_answer(text, session_id, force_route)
-            if direct is not None:
-                await send({"type": "answer", "session_id": session_id, **direct})
-                return
+                # Commands and screen questions resolve immediately and have nothing
+                # to stream, so they answer in one event as before.
+                direct = await _direct_answer(text, session_id, force_route)
+                if direct is not None:
+                    await send({"type": "answer", "session_id": session_id, **direct})
+                    return
 
-            if await answer_document(text, session_id, send, send_json, doc_followers):
-                return
+                if await answer_document(text, session_id, send, send_json, doc_followers):
+                    return
 
-            # Everything else streams: each finished sentence is sent the moment
-            # it exists so the client can start speaking, instead of waiting for
-            # the whole answer.
-            async for event in stream_spoken_answer(text, session_id, force_route):
-                await send({"session_id": session_id, **event})
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — keep the socket alive
-            await send({"type": "error", "message": f"Query failed: {exc}"})
+                # Everything else streams: each finished sentence is sent the moment
+                # it exists so the client can start speaking, instead of waiting for
+                # the whole answer.
+                async for event in stream_spoken_answer(text, session_id, force_route):
+                    await send({"session_id": session_id, **event})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — keep the socket alive
+                await send({"type": "error", "message": f"Query failed: {exc}"})
 
     turns = TurnRunner(send_json, answer_utterance)
 

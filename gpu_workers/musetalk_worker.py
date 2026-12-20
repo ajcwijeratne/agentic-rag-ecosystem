@@ -39,9 +39,11 @@ import uuid
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
+from common.security import require_api_key, confine_to_roots
 
+HOST = os.getenv("HOST", os.getenv("AVATAR_WORKER_HOST", "127.0.0.1"))
 PORT = int(os.getenv("MUSETALK_WORKER_PORT", os.getenv("AVATAR_WORKER_PORT", "7861")))
 MUSETALK_DIR = Path(os.getenv("MUSETALK_DIR", str(Path.home() / "MuseTalk")))
 REF_VIDEO = os.getenv("MUSETALK_REF_VIDEO", "")
@@ -49,7 +51,7 @@ INFERENCE_MODULE = os.getenv("MUSETALK_INFERENCE", "scripts.inference")
 PYTHON = os.getenv("MUSETALK_PYTHON", sys.executable)
 OUT_DIR = Path(os.getenv("AVATAR_OUT_DIR", str(Path(__file__).parent / "output")))
 
-app = FastAPI(title="MuseTalk avatar worker")
+app = FastAPI(title="MuseTalk avatar worker", dependencies=[Depends(require_api_key)])
 
 
 class GenerateRequest(BaseModel):
@@ -127,7 +129,10 @@ def generate(req: GenerateRequest) -> dict:
         raise HTTPException(status_code=500, detail="MuseTalk produced no mp4")
     final = videos[-1]
     if req.filename:
-        target = OUT_DIR / (req.filename if req.filename.endswith(".mp4") else req.filename + ".mp4")
+        if Path(req.filename).is_absolute() or ".." in Path(req.filename).parts:
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        name = req.filename if req.filename.endswith(".mp4") else req.filename + ".mp4"
+        target = confine_to_roots(OUT_DIR / name, [OUT_DIR])
         final.replace(target)
         final = target
 
@@ -136,4 +141,4 @@ def generate(req: GenerateRequest) -> dict:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=os.getenv("AVATAR_WORKER_HOST", "0.0.0.0"), port=PORT)
+    uvicorn.run(app, host=HOST, port=PORT)

@@ -198,6 +198,33 @@ def test_a_second_approval_does_not_run_it_twice(table, media_db, monkeypatch):
     assert ran == ["share_file"]
 
 
+def test_atomic_action_execution_toctou(table, monkeypatch):
+    from orchestrator import agent_executor as ae
+    table({})
+    ran = []
+
+    async def fake_tool(name, args):
+        ran.append(name)
+        await asyncio.sleep(0.05)
+        return "ok"
+
+    monkeypatch.setattr(ae, "_LOCAL_TOOL_NAMES", {*ae._LOCAL_TOOL_NAMES, "share_file"})
+    monkeypatch.setattr(ae, "_execute_local_tool", fake_tool)
+
+    action = guard.queue_tool_call("share_file", "Share File", {}, tier="approve")
+    action_id = action["action_id"]
+
+    async def run_both():
+        return await asyncio.gather(
+            guard.execute_action(action_id),
+            guard.execute_action(action_id),
+        )
+
+    asyncio.run(run_both())
+    assert len(ran) == 1
+
+
+
 # ------------------------------------------------------------- the ledger
 
 def test_ledger_api_lists_decisions_and_flags_unplaced_tools(table, monkeypatch):

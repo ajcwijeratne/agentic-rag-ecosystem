@@ -224,6 +224,9 @@ def wijerco_root(tmp_path, monkeypatch):
     (root / "ABOUT ME" / "anti-ai-writing-style.md").write_text(STYLE, encoding="utf-8")
     (root / "ABOUT ME" / "my-company.md").write_text("WijerCo.", encoding="utf-8")
     monkeypatch.setattr(wijerco_agent, "WIJERCO_PATH", root)
+    skills = tmp_path / "skills"
+    skills.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(wijerco_agent, "SKILLS_BASE", skills)
     return wijerco_agent
 
 
@@ -253,3 +256,10 @@ def test_writing_style_is_in_every_department_prompt(wijerco_root):
 def test_writing_style_comes_before_the_department_file(wijerco_root):
     prompt = wijerco_root._build_system_prompt("marketing_sales", subagent=None)
     assert prompt.index("About Aaron.") < prompt.index(STYLE) < prompt.index("WijerCo.")
+
+
+def test_writing_style_is_in_voice_persona(wijerco_root):
+    from orchestrator import voice
+    prompt = voice.voice_system_prompt()
+    assert STYLE in prompt
+

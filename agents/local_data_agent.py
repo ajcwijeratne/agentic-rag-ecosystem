@@ -161,6 +161,7 @@ def list_notes() -> list[str]:
 def read_note(filename: str) -> str:
     """Return the full text of a single note by its relative path."""
     target = OBSIDIAN_VAULT / filename
+    confine_to_roots(target, [OBSIDIAN_VAULT])
     if not target.exists():
         return f"[Error] Note not found: {filename}"
     return _load_note(target)
@@ -192,7 +193,7 @@ async def index_vault() -> dict[str, Any]:
 
 from fastapi import Depends
 from fastapi.middleware.cors import CORSMiddleware
-from common.security import require_api_key, cors_kwargs, bind_host
+from common.security import require_api_key, cors_kwargs, bind_host, confine_to_roots, ApiKeyAuthMiddleware
 rest_app = FastAPI(title="Local Data Agent REST Bridge", dependencies=[Depends(require_api_key)])
 rest_app.add_middleware(CORSMiddleware, **cors_kwargs())
 
@@ -244,7 +245,7 @@ def _mcp_asgi(m):
 
 _mcp_app = _mcp_asgi(mcp)
 if _mcp_app is not None:
-    rest_app.mount("/mcp", _mcp_app)
+    rest_app.mount("/mcp", ApiKeyAuthMiddleware(_mcp_app))
 else:
     print("[local-data-agent] MCP ASGI app unavailable in this FastMCP version; REST endpoint still active.")
 

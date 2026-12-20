@@ -107,7 +107,7 @@ def test_tool_turn_whose_tool_ran_is_left_alone(monkeypatch):
     from orchestrator import agent_executor as ae
 
     monkeypatch.setattr(ae, "_agentic_turn", _turn([
-        {"type": "tool_result", "tool": "propose_gmail_draft", "ok": True},
+        {"type": "tool_result", "tool": "activate_operating_plan", "ok": True},
         {"type": "token", "token": "I have sent the draft to your Approve view.", "done": False},
         {"type": "end", "done": True},
     ]))

@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import os
 import re
+import ipaddress
+import socket
+from urllib.parse import urljoin, urlparse
 from typing import Any
 
 import httpx
@@ -149,26 +152,68 @@ async def web_search(query: str, num_results: int = DEFAULT_RESULTS) -> list[dic
     return [{"error": "No search backend available", "title": "", "url": "", "snippet": "", "source": ""}]
 
 
+def _is_safe_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast)
+    except ValueError:
+        return False
+
+
+def _validate_safe_url(target_url: str) -> None:
+    parsed = urlparse(target_url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Blocked URL scheme '{scheme}': only http and https are allowed")
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("URL is missing a valid hostname")
+    try:
+        addr_info = socket.getaddrinfo(hostname, None)
+    except Exception as exc:
+        raise ValueError(f"Could not resolve hostname '{hostname}': {exc}")
+    for info in addr_info:
+        sockaddr = info[4]
+        ip = sockaddr[0]
+        if not _is_safe_ip(ip):
+            raise ValueError(f"Access to private/loopback/link-local/reserved IP target is blocked: {ip}")
+
+
 @mcp.tool()
 async def fetch_url(url: str) -> dict[str, Any]:
     """
     Fetch a URL and return cleaned Markdown text.
     Strips HTML noise, nav elements, scripts, and styles.
+    Blocks non-http(s) schemes, private/loopback/reserved IPs, and unsafe redirects.
     """
     try:
-        async with httpx.AsyncClient(follow_redirects=True) as client:
-            resp = await client.get(
-                url,
-                timeout=20.0,
-                headers={"User-Agent": "AgenticRAG/1.0 (research bot)"},
-            )
+        current_url = url
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            resp = None
+            for _ in range(5):
+                _validate_safe_url(current_url)
+                resp = await client.get(
+                    current_url,
+                    timeout=20.0,
+                    headers={"User-Agent": "AgenticRAG/1.0 (research bot)"},
+                )
+                if resp.is_redirect:
+                    location = resp.headers.get("location")
+                    if not location:
+                        break
+                    current_url = urljoin(current_url, location)
+                    continue
+                break
+
+            if resp is None:
+                raise ValueError("No response received")
             resp.raise_for_status()
             content_type = resp.headers.get("content-type", "")
             if "text/html" in content_type:
                 text = _html_to_markdown(resp.text)
             else:
                 text = resp.text[:8000]  # plain text / JSON cap
-        return {"url": url, "text": text[:6000], "error": None}
+        return {"url": current_url, "text": text[:6000], "error": None}
     except Exception as exc:
         return {"url": url, "text": "", "error": str(exc)}
 
@@ -179,7 +224,7 @@ async def fetch_url(url: str) -> dict[str, Any]:
 
 from fastapi import Depends
 from fastapi.middleware.cors import CORSMiddleware
-from common.security import require_api_key, cors_kwargs, bind_host
+from common.security import require_api_key, cors_kwargs, bind_host, ApiKeyAuthMiddleware
 rest_app = FastAPI(title="Search Agent REST Bridge", dependencies=[Depends(require_api_key)])
 rest_app.add_middleware(CORSMiddleware, **cors_kwargs())
 
@@ -222,7 +267,7 @@ def _mcp_asgi(m):
 
 _mcp_app = _mcp_asgi(mcp)
 if _mcp_app is not None:
-    rest_app.mount("/mcp", _mcp_app)
+    rest_app.mount("/mcp", ApiKeyAuthMiddleware(_mcp_app))
 else:
     print("[search-agent] MCP ASGI app unavailable in this FastMCP version; REST endpoint still active.")
 
