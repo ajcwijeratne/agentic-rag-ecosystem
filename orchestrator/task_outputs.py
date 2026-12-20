@@ -32,6 +32,16 @@ What is left alone:
   * a task already drafted, on any day: the ledger is keyed by the note and
     the task's words, so a carried-forward task is not drafted twice
 
+From the Today screen (20 Dec 2026): a Start button on any Today row (a
+planner task, a meeting action, a calendar event, a commitment from mail)
+starts the same draft on demand, and tapping a row opens a summary popup that
+shows the task and its output if one exists. A task started by hand is not
+drafted again by the daemon: both look the task up in the Outputs notes'
+task_key.
+
+  POST /task-outputs/find    {task}            -> its output, or null
+  POST /task-outputs/start   {task, again?}    -> start its draft (or return the existing one)
+
 Settings (env):
   TASK_OUTPUTS_HOUR       local hour to start; -1 turns the feature off (default 7)
   TASK_OUTPUTS_PER_DAY    most drafts started per day (default 6)
@@ -48,6 +58,11 @@ import os
 import re
 from datetime import date, datetime
 from typing import Any
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+
+from common.security import require_admin
 
 from . import outputs
 
@@ -72,9 +87,47 @@ _OPT_OUT = re.compile(r"#(?:nooutput|no-output|manual)\b", re.I)
 # ---------------------------------------------------------------------------
 
 def task_key(task: dict[str, Any]) -> str:
-    """Stable id for one task: its note plus its words, not its dates or tags."""
-    basis = f"{task.get('path', '')}\n{(task.get('text') or '').strip().lower()}"
+    """Stable id for one task: its note plus its words, not its dates or tags.
+    A calendar event or a commitment from mail is keyed by its record, or by
+    its day and title when it has none (a Daily Planner schedule line)."""
+    src = task.get("source") or ""
+    if src in ("calendar", "email"):
+        ident = task.get("record_id") or f"{task.get('date', '')}|{(task.get('text') or '').strip().lower()}"
+        basis = f"{src}:{ident}"
+    else:
+        basis = f"{task.get('path', '')}\n{(task.get('text') or '').strip().lower()}"
     return hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
+
+
+_FM_KEY = re.compile(r'^task_key:\s*"?([0-9a-f]{16})"?\s*$', re.M)
+_FM_ERROR = re.compile(r'^status:\s*"?error"?\s*$', re.M)
+INDEX_SCAN = 400        # most recent Outputs notes checked for a task's output
+
+
+def output_index() -> dict[str, str]:
+    """{task_key: output id} from the Outputs notes' frontmatter, newest wins.
+    A draft that failed does not count: the task can be started again."""
+    f = outputs.folder()
+    if f is None or not f.exists():
+        return {}
+    files = sorted((p for p in f.glob("*.md") if outputs._ID_RE.match(p.stem)),
+                   key=lambda p: p.stat().st_mtime)[-INDEX_SCAN:]
+    out: dict[str, str] = {}
+    for p in files:
+        try:
+            with p.open("r", encoding="utf-8") as fh:
+                head = fh.read(2500)
+        except OSError:
+            continue
+        fm = head.split("\n---", 2)[0] if head.startswith("---") else ""
+        m = _FM_KEY.search(fm)
+        if m and not _FM_ERROR.search(fm):
+            out[m.group(1)] = p.stem
+    for oid, job in outputs._JOBS.items():           # a draft that has not saved yet
+        k = job.extra.get("task_key")
+        if k and job.status != "error":
+            out[k] = oid
+    return out
 
 
 def eligible(task: dict[str, Any], include: tuple[str, ...] = TASK_OUTPUTS_INCLUDE) -> bool:
@@ -94,9 +147,12 @@ def pending(ledger: dict[str, Any], today: date | None = None,
     from . import dashboard as dash
 
     feed = dash._today_vault(today)
+    started = output_index()
     out = []
     for t in feed.get("tasks") or []:
         if not eligible(t, include):
+            continue
+        if task_key(t) in started:                 # started from the Today screen
             continue
         seen = ledger.get(task_key(t))
         if seen and (seen.get("status") != "error" or int(seen.get("tries", 0)) >= MAX_TRIES):
@@ -133,8 +189,27 @@ def request_for(task: dict[str, Any], kind: str) -> str:
     if task.get("prio"):
         when.append(f"{task['prio'].lower()} priority")
     meta = f" ({', '.join(when)})" if when else ""
-    head = (f"This task is on Aaron's Daily Planner for today{meta}, from the note "
-            f"\"{task.get('src') or task.get('path')}\":\n\n  {task['text']}\n\n")
+    src = task.get("source") or ""
+    if src == "calendar":
+        at = " ".join(x for x in (task.get("date") or "", task.get("time") or "") if x)
+        where = f", {task['location']}" if task.get("location") else ""
+        head = (f"This meeting is on Aaron's calendar{(' for ' + at) if at else ''}{where}:\n\n"
+                f"  {task['text']}\n\n")
+        return head + (
+            "Start the prep. Write a short meeting prep note Aaron can read in two minutes, with:\n"
+            "## Purpose: what this meeting is for, in one or two sentences.\n"
+            "## What we know: facts from the retrieved context, each tied to where it came from.\n"
+            "## Talking points: three to five, most important first.\n"
+            "## Questions to ask\n"
+            "## After the meeting: likely follow-ups.\n"
+            "Mark anything you cannot confirm as [To confirm: ...]. It is a draft only: nothing is sent or booked."
+        )
+    if src == "email":
+        who = f" to {task['counterparty']}" if task.get("counterparty") else ""
+        head = (f"Aaron owes this{who}{meta}, from a commitment found in his email:\n\n  {task['text']}\n\n")
+    else:
+        head = (f"This task is on Aaron's Daily Planner for today{meta}, from the note "
+                f"\"{task.get('src') or task.get('path')}\":\n\n  {task['text']}\n\n")
     if kind != WORKUP:
         return head + (f"Start the work by drafting the {kind} this task asks for, ready for Aaron "
                        "to review and finish. It is a draft only: nothing is sent or shared.")
@@ -151,9 +226,10 @@ def request_for(task: dict[str, Any], kind: str) -> str:
 
 
 def doc_request(task: dict[str, Any]) -> outputs.DocRequest:
-    kind = kind_for(task["text"])
+    kind = "prep" if task.get("source") == "calendar" else kind_for(task["text"])
     words = outputs.KINDS[kind]["words"] if kind in outputs.KINDS else (250, 600)
-    return outputs.DocRequest(kind=kind, title=outputs.title_from(task["text"]),
+    title = task["text"] if kind != "prep" else f"Prep for {task['text']}"
+    return outputs.DocRequest(kind=kind, title=outputs.title_from(title),
                               request=request_for(task, kind), words=words)
 
 
@@ -176,13 +252,17 @@ def _trim(ledger: dict[str, Any]) -> dict[str, Any]:
     return dict(keep)
 
 
+def start(task: dict[str, Any], source: str = SOURCE) -> outputs.DraftJob:
+    """Create the task's output note and start drafting it in the background."""
+    return outputs.start(doc_request(task), source=source, extra={
+        "task": task["text"], "task_note": task.get("path", ""), "task_key": task_key(task),
+        "task_source": task.get("source") or "planner", "task_due": task.get("due") or "",
+    })
+
+
 async def draft(task: dict[str, Any]) -> outputs.DraftJob:
     """Draft one task's output to the end, or to the timeout (kept as partial)."""
-    req = doc_request(task)
-    job = outputs.start(req, source=SOURCE, extra={
-        "task": task["text"], "task_note": task.get("path", ""), "task_key": task_key(task),
-        "task_due": task.get("due") or "",
-    })
+    job = start(task)
     try:
         await asyncio.wait_for(asyncio.shield(job.task), timeout=TASK_OUTPUTS_TIMEOUT_S)
     except asyncio.TimeoutError:
@@ -241,3 +321,71 @@ async def run_once(state: dict[str, Any], now: datetime | None = None,
         day["notified"] = False
     return {"action": "task_output", "task": task["text"][:200], "output": oid,
             "status": status, "error": err}
+
+
+# ---------------------------------------------------------------------------
+# Today screen: start a task, and look up its output for the popup
+# ---------------------------------------------------------------------------
+
+router = APIRouter(tags=["task-outputs"])
+
+
+class TaskIn(BaseModel):
+    text: str = Field(..., min_length=2, max_length=500)
+    source: str = "planner"           # planner | meeting | calendar | email
+    path: str = ""                    # vault note, for planner and meeting tasks
+    src: str = ""                     # the note's name
+    date: str = ""                    # the day it belongs to (calendar)
+    time: str = ""
+    due: str = ""
+    sched: str = ""
+    prio: str = ""
+    location: str = ""
+    counterparty: str = ""
+    record_id: str = ""
+
+
+class StartIn(BaseModel):
+    task: TaskIn
+    again: bool = False               # start a fresh draft even when one exists
+
+
+def _task(t: TaskIn) -> dict[str, Any]:
+    d = t.model_dump()
+    d["text"] = d["text"].strip()
+    d["source"] = d["source"] if d["source"] in ("planner", "meeting", "calendar", "email") else "planner"
+    return d
+
+
+def _found(key: str) -> dict[str, Any] | None:
+    oid = output_index().get(key)
+    if not oid:
+        return None
+    job = outputs._JOBS.get(oid)
+    if job and job.running:
+        return {**outputs.record(oid, outputs.path_for(oid), job.frontmatter(), job.content),
+                "status": "drafting"}
+    try:
+        p, fm, body = outputs.read(oid)
+    except Exception:  # noqa: BLE001 — deleted since it was indexed
+        return None
+    return outputs.record(oid, p, fm, body)
+
+
+@router.post("/task-outputs/find")
+def task_outputs_find(body: TaskIn) -> dict:
+    task = _task(body)
+    key = task_key(task)
+    return {"key": key, "output": _found(key)}
+
+
+@router.post("/task-outputs/start", dependencies=[Depends(require_admin)])
+async def task_outputs_start(body: StartIn) -> dict:
+    task = _task(body.task)
+    key = task_key(task)
+    if not body.again:
+        have = _found(key)
+        if have:
+            return {"key": key, "started": False, "output": have}
+    job = start(task, source="today")
+    return {"key": key, "started": True, "output": job.start_event()}

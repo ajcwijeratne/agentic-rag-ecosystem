@@ -160,3 +160,79 @@ def test_a_failed_draft_is_retried_once_then_left(vault, monkeypatch):
     assert all(r.get("status") == "error" for r in results)
     assert not any(r["action"] == "task_outputs_ready" for r in results)
 
+
+
+# ---------------------------------------------------------------------------
+# Today screen: Start button and the summary popup (20 Dec 2026)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def api(vault, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("API_KEY", "test-key")
+    monkeypatch.delenv("RBAC_ROLE_KEYS", raising=False)
+    app = FastAPI()
+    app.include_router(task_outputs.router)
+    app.include_router(outputs.router)
+    with TestClient(app) as c:
+        yield c
+
+
+KEY = {"x-api-key": "test-key"}
+PLANNER = {"text": "Prepare for the Swinburne catch-up", "source": "planner",
+           "path": f"04_Daily/2026/12-December/{_d(0)}-Monday.md", "src": f"{_d(0)}-Monday"}
+
+
+def _wait_done(c, oid):
+    with c.stream("GET", f"/outputs/{oid}/stream") as r:
+        for line in r.iter_lines():
+            if '"doc_done"' in line or '"doc_error"' in line:
+                return
+
+
+def test_start_from_today_drafts_once_and_find_returns_it(api, vault, monkeypatch):
+    _model(monkeypatch, text="# Swinburne catch-up\n\n## Done looks like\n\nAgreed next steps.\n")
+    assert api.post("/task-outputs/find", json=PLANNER).json()["output"] is None
+
+    r = api.post("/task-outputs/start", json={"task": PLANNER}, headers=KEY).json()
+    assert r["started"] is True and r["output"]["type"] == "doc_start"
+    oid = r["output"]["id"]
+    _wait_done(api, oid)
+
+    found = api.post("/task-outputs/find", json=PLANNER).json()
+    assert found["output"]["id"] == oid and found["output"]["status"] == "draft"
+    assert "Agreed next steps." in found["output"]["content"]
+    assert found["output"]["task"] == PLANNER["text"]
+
+    again = api.post("/task-outputs/start", json={"task": PLANNER}, headers=KEY).json()
+    assert again["started"] is False and again["output"]["id"] == oid
+    fresh = api.post("/task-outputs/start", json={"task": PLANNER, "again": True}, headers=KEY).json()
+    assert fresh["started"] is True and fresh["output"]["id"] != oid
+    _wait_done(api, fresh["output"]["id"])
+
+    # The daemon sees it was started by hand and does not draft it again.
+    waiting = [t["text"] for t in task_outputs.pending({}, TODAY)]
+    assert PLANNER["text"] not in waiting and "Email Kari about the pilot timeline" in waiting
+
+
+def test_a_calendar_event_gets_a_meeting_prep_note(api, vault, monkeypatch):
+    seen: list[str] = []
+    _model(monkeypatch, seen=seen)
+    ev = {"text": "Leadership meeting", "source": "calendar", "record_id": "gcal-123",
+          "date": _d(0), "time": "10:00", "location": "Room 4"}
+    r = api.post("/task-outputs/start", json={"task": ev}, headers=KEY).json()
+    assert r["output"]["kind"] == "prep" and r["output"]["title"] == "Prep for Leadership meeting"
+    _wait_done(api, r["output"]["id"])
+    assert "## Talking points" in seen[0] and "Room 4" in seen[0]
+    assert api.post("/task-outputs/find", json=ev).json()["output"]["id"] == r["output"]["id"]
+    # Another event with the same title on another day is a different task.
+    other = {**ev, "record_id": "gcal-999"}
+    assert api.post("/task-outputs/find", json=other).json()["output"] is None
+
+
+def test_start_needs_the_admin_key_from_off_the_machine(api, monkeypatch):
+    monkeypatch.setattr("common.security.is_loopback", lambda conn: False)
+    r = api.post("/task-outputs/start", json={"task": PLANNER})
+    assert r.status_code in (401, 403)

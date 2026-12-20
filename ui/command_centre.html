@@ -362,6 +362,25 @@
     .td-empty{font-size:12.5px;color:var(--muted)}
     .td-adv{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--muted)}
     .td-row.now .tm,.td-row.now>div>div:first-child{color:var(--gold,#f4b23f)}
+    .td-main{flex:1 1 auto;min-width:0;cursor:pointer;border-radius:6px}
+    .td-main:hover>div:first-child{color:var(--accent)}
+    .td-main:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    .td-row button.td-go{border-color:var(--accent);color:var(--accent)}
+    .tp-box{background:var(--surface);border:1px solid var(--line);border-radius:14px;width:min(560px,94vw);max-height:84vh;overflow:auto;padding:18px 20px;box-shadow:var(--shadow-lg)}
+    .tp-head{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+    .tp-head h3{margin:0;font-size:16px;font-weight:650;color:var(--ink);line-height:1.35}
+    .tp-x{background:none;border:0;color:var(--muted);font-size:18px;cursor:pointer;min-height:30px}
+    .tp-meta{margin:10px 0 0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12.5px}
+    .tp-meta dt{color:var(--muted)}
+    .tp-meta dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+    .tp-out{margin-top:14px;border-top:1px solid var(--line-soft);padding-top:12px}
+    .tp-out h4{margin:0 0 6px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+    .tp-prev{font-size:13px;color:var(--ink);max-height:38vh;overflow:auto;background:var(--raised);border:1px solid var(--line-soft);border-radius:10px;padding:8px 12px}
+    .tp-prev h1{font-size:15px;margin:4px 0}.tp-prev h2{font-size:13.5px;margin:8px 0 2px}
+    .tp-prev p{margin:2px 0 6px}.tp-prev ol,.tp-prev ul{padding-left:22px;margin:2px 0 6px}.tp-prev ol{list-style:decimal}.tp-prev ul{list-style:disc}
+    .tp-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+    .tp-acts .dp-btn{min-height:36px;padding:6px 12px}
+    .tp-acts .dp-btn.go{border-color:var(--accent);color:var(--accent)}
     .td-more{margin-top:6px;background:none;border:0;padding:4px 0;color:var(--accent);font-size:12px;cursor:pointer}
     .cc-stamp{margin-left:auto;font-family:'IBM Plex Mono',monospace;font-size:10.5px;font-weight:400;color:var(--muted);white-space:nowrap}
     .td-cap{display:flex;gap:8px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:6px 8px 6px 12px}
@@ -5092,9 +5111,96 @@ function mergeSchedule(vault, meetings){
   return rows;
 }
 
+/* Today rows can be started and opened (20 Dec 2026). Start drafts the
+   task's first output into Outputs (orchestrator/task_outputs.py) and opens
+   it in the document pane; tapping a row opens a summary of the task and of
+   its output, if it has one. */
+function taskPayload(row, today){
+  if(row.kind==='sched'){ const m=row.rec||{};
+    return {text:row.title, source:'calendar', record_id:m.record_id||'', date:today, time:row.tm||'', location:m.location||''}; }
+  if(row.kind==='rec'){ const c=row.rec||{};
+    return {text:c.title||row.title, source:'email', record_id:c.record_id||'', due:(c.due_at||'').slice(0,10), counterparty:c.counterparty||''}; }
+  const k=row.task||{};
+  return {text:k.text||row.title, source:k.origin==='meeting'?'meeting':'planner', path:k.path||'', src:k.src||'',
+          due:k.due||'', sched:k.sched||'', prio:k.prio||''};
+}
+async function startTaskOutput(payload, again){
+  const r=await fetch(`${API}/task-outputs/start`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:payload, again:!!again})});
+  let b=null; try{ b=await r.json(); }catch(e){}
+  if(!r.ok) throw new Error((b&&b.detail)||('HTTP '+r.status));
+  const id=b && b.output && b.output.id;
+  if(id) window.dispatchEvent(new CustomEvent('cc-open-output',{detail:{id}}));
+  return b;
+}
+const SRC_LABEL={planner:'Daily Planner', meeting:'Meeting action', calendar:'Calendar', email:'Commitment from email'};
+function TaskPopup({ row, today, onClose, onDone }){
+  const payload=React.useMemo(()=>taskPayload(row, today),[row, today]);
+  const [out,setOut]=useState(undefined);    // undefined loading, null none, else the output
+  const [busy,setBusy]=useState(false);
+  const [err,setErr]=useState('');
+  const find=useCallback(async()=>{
+    try{ const r=await fetch(`${API}/task-outputs/find`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+         const b=r.ok?await r.json():null; setOut(b?b.output:null); }catch(e){ setOut(null); }
+  },[payload]);
+  useEffect(()=>{ find(); },[find]);
+  useEffect(()=>{ if(!out || out.status!=='drafting') return; const iv=setInterval(find,4000); return ()=>clearInterval(iv); },[out, find]);
+  useEffect(()=>{ const k=e=>{ if(e.key==='Escape') onClose(); }; window.addEventListener('keydown',k); return ()=>window.removeEventListener('keydown',k); },[onClose]);
+  const start=async(again)=>{
+    setBusy(true); setErr('');
+    try{ await startTaskOutput(payload, again); onClose(); }
+    catch(e){ setErr((e&&e.message)||'Could not start it.'); }
+    setBusy(false);
+  };
+  const open=()=>{ window.dispatchEvent(new CustomEvent('cc-open-output',{detail:{id:out.id}})); onClose(); };
+  const fmt=x=>{ if(!x) return ''; try{ return new Date(x.length===10?x+'T00:00':x).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'}); }catch(e){ return x; } };
+  const meta=[
+    ['From', SRC_LABEL[payload.source]||payload.source],
+    payload.source==='calendar' && payload.time ? ['When', payload.time==='all day'?'All day':payload.time+' today'] : null,
+    payload.location ? ['Where', payload.location] : null,
+    payload.due ? ['Due', fmt(payload.due)] : null,
+    !payload.due && payload.sched ? ['Scheduled', fmt(payload.sched)] : null,
+    payload.prio ? ['Priority', payload.prio] : null,
+    payload.counterparty ? ['For', payload.counterparty] : null,
+    payload.src ? ['Note', payload.src] : null,
+    row.task && row.task.confirm ? ['Owner', 'Not confirmed as yours yet'] : null,
+  ].filter(Boolean);
+  const preview=out && out.content ? out.content.slice(0,1400)+(out.content.length>1400?'\n\n…':'') : '';
+  const label=payload.source==='calendar'?'Start prep':'Start';
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <div className="tp-box" role="dialog" aria-modal="true" aria-label={row.title} onClick={e=>e.stopPropagation()}>
+        <div className="tp-head"><h3>{row.title}</h3><button className="tp-x" onClick={onClose} aria-label="Close">✕</button></div>
+        <dl className="tp-meta">{meta.map(([k,v])=><React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>)}</dl>
+        <div className="tp-out">
+          <h4>Output</h4>
+          {out===undefined ? <div className="td-empty">Looking for an output…</div>
+            : out===null ? <div className="td-empty">Not started yet. {label} drafts {payload.source==='calendar'?'a prep note for this meeting':'a first output for this task'} and saves it in Outputs.</div>
+            : <>
+                <div className="td-empty" style={{marginBottom:6}}>
+                  {out.status==='drafting'?'Drafting now':out.status==='partial'?'Stopped part way':out.status==='edited'?'Draft, edited':'Draft'}
+                  {out.words?` · ${out.words} words`:''}{out.updated?` · ${fmt(out.updated)}`:''}
+                </div>
+                {preview && <div className="tp-prev" dangerouslySetInnerHTML={{__html: window.ApexOutputs ? ApexOutputs.md(preview) : ''}}/>}
+              </>}
+          {err && <div className="td-empty" style={{color:'var(--amber)',marginTop:6}}>{err}</div>}
+        </div>
+        <div className="tp-acts">
+          {out ? <button className="dp-btn go" onClick={open}>Open draft</button>
+               : <button className="dp-btn go" disabled={busy||out===undefined} onClick={()=>start(false)}>{busy?'Starting…':label}</button>}
+          {out && out.status!=='drafting' && <button className="dp-btn" disabled={busy} onClick={()=>start(true)}>{busy?'Starting…':'Start again'}</button>}
+          {out && out.obsidian_uri && <a className="dp-btn" href={out.obsidian_uri}>Open in Obsidian</a>}
+          {onDone && <button className="dp-btn" onClick={()=>{ onDone(); onClose(); }}>Done</button>}
+          <button className="dp-btn" onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </div>);
+}
+
 function TodayBlocks({ t, setView }){
   const advanced = useAdvanced();
   const [busy,setBusy]=useState('');
+  const [pop,setPop]=useState(null);           // the row whose summary is open
+  const [started,setStarted]=useState({});     // row key -> 'starting' | 'started' | error text
   const r=t.records||{};
   const v=t.vault;
   const today=_todayISO();
@@ -5109,6 +5215,16 @@ function TodayBlocks({ t, setView }){
     try{ await fetch(`${API}/productivity/task/update`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:task.path,raw:task.raw,op:'toggle_done'})}); }catch(e){}
     setBusy(''); t.reload();
   };
+  const go=async(row)=>{
+    setStarted(o=>({...o,[row.key]:'starting'}));
+    try{ await startTaskOutput(taskPayload(row, today), false); setStarted(o=>({...o,[row.key]:'started'})); }
+    catch(e){ setStarted(o=>({...o,[row.key]:'error'})); }
+  };
+  const goBtn=row=>{ const st=started[row.key];
+    return <button className="td-go" disabled={st==='starting'} title={st==='error'?'Could not start it. Try again.':'Draft a first output for this'}
+      onClick={()=>go(row)}>{st==='starting'?'Starting…':st==='started'?'Open':st==='error'?'Retry':(row.kind==='sched'?'Prep':'Start')}</button>; };
+  const openPop=row=>({role:'button', tabIndex:0, className:'td-main', onClick:()=>setPop(row),
+    onKeyDown:e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); setPop(row); } }});
   const recAdv=rec=> advanced && (rec.source_item_id||rec.link) ? <div className="td-adv">{rec.source_item_id}{rec.link?<> · <a href={rec.link} target="_blank" rel="noreferrer">open</a></>:null}</div> : null;
   const recActs=rec=>(<>
     <button disabled={busy===rec.record_id} onClick={()=>recDone(rec,'done')}>Done</button>
@@ -5158,9 +5274,10 @@ function TodayBlocks({ t, setView }){
   weekRows.sort((a,b)=>(a.date||'')<(b.date||'')?-1:(a.date||'')>(b.date||'')?1:0);
 
   const taskRow=row=>(
-    <div key={row.key} className="td-row"><div style={{flex:'1 1 auto',minWidth:0}}><div>{row.title}</div>
+    <div key={row.key} className="td-row"><div {...openPop(row)}><div>{row.title}</div>
       <div className="sub">{row.sub.filter(Boolean).reduce((acc,x,i)=>i?[...acc,' · ',x]:[x],[])}</div>
       {row.kind==='rec' ? recAdv(row.rec) : (advanced ? <div className="td-adv">{row.task.path}</div> : null)}</div>
+      {goBtn(row)}
       {row.kind==='rec' ? recActs(row.rec) : <button disabled={busy===row.key} onClick={()=>taskDone(row.task)}>Done</button>}
     </div>);
   const vc=(v&&v.counts)||{};
@@ -5172,8 +5289,9 @@ function TodayBlocks({ t, setView }){
     {v && v.vault===false && <div className="td-card"><div className="td-empty">The Obsidian vault was not found on wijerco, so Daily Planner tasks are missing.</div></div>}
     {card('Schedule today', sched, row=>(
       <div key={row.key} className={'td-row'+(row.now?' now':'')}><span className="tm">{row.tm}</span>
-        <div style={{minWidth:0}}><div>{row.title}</div>{row.sub && <div className="sub">{row.sub}</div>}
-          {advanced && <div className="td-adv">{row.src==='planner'?'Daily Planner':'Google Calendar'}</div>}</div></div>),
+        <div {...openPop({...row, kind:'sched'})}><div>{row.title}</div>{row.sub && <div className="sub">{row.sub}</div>}
+          {advanced && <div className="td-adv">{row.src==='planner'?'Daily Planner':'Google Calendar'}</div>}</div>
+        {goBtn({...row, kind:'sched'})}</div>),
       schedEmpty, {max:12})}
     {card('Due and overdue', dueRows, taskRow, 'Nothing due today.',
       {count:(vc.due||0)+((r.due||[]).length)})}
@@ -5190,6 +5308,8 @@ function TodayBlocks({ t, setView }){
       {ap.length>0 && <button className="dp-btn" style={{marginTop:8}} onClick={()=>setView('approvals')}>Open Approve</button>}
     </section>
     <CaptureBox/>
+    {pop && <TaskPopup row={pop} today={today} onClose={()=>setPop(null)}
+      onDone={pop.kind==='vault' ? ()=>taskDone(pop.task) : pop.kind==='rec' ? ()=>recDone(pop.rec,'done') : null}/>}
   </>);
 }
 
@@ -6095,6 +6215,12 @@ function App() {
       if(r.status==='drafting') ApexOutputs.follow(id, ev=>{ if(ev.type!=='doc_start') docEvent(ev); }).catch(()=>{});
     }catch(e){}
   },[docEvent]);
+  // Today's Start buttons and task popup open a task's output in the pane.
+  useEffect(()=>{
+    const h=e=>{ const id=e && e.detail && e.detail.id; if(id) openOutput(id); };
+    window.addEventListener('cc-open-output', h);
+    return ()=>window.removeEventListener('cc-open-output', h);
+  },[openOutput]);
   const bottomRef = useRef(null);
   const abortRef  = useRef(null);
   const fileRef   = useRef(null);
