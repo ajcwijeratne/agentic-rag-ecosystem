@@ -5287,6 +5287,7 @@ function TodayBlocks({ t, setView }){
     {t.err && <div className="td-card"><div className="td-empty">Could not reach the brain. It may be restarting.</div></div>}
     {g && !g.connected && <div className="td-card"><div className="td-empty">Google is not connected, so Google meetings and mail are missing. See System, Connections.</div></div>}
     {v && v.vault===false && <div className="td-card"><div className="td-empty">The Obsidian vault was not found on wijerco, so Daily Planner tasks are missing.</div></div>}
+    <DoTaskBox onAdded={()=>t.reload()}/>
     {card('Schedule today', sched, row=>(
       <div key={row.key} className={'td-row'+(row.now?' now':'')}><span className="tm">{row.tm}</span>
         <div {...openPop({...row, kind:'sched'})}><div>{row.title}</div>{row.sub && <div className="sub">{row.sub}</div>}
@@ -5311,6 +5312,45 @@ function TodayBlocks({ t, setView }){
     {pop && <TaskPopup row={pop} today={today} onClose={()=>setPop(null)}
       onDone={pop.kind==='vault' ? ()=>taskDone(pop.task) : pop.kind==='rec' ? ()=>recDone(pop.rec,'done') : null}/>}
   </>);
+}
+
+/* ---- Do it: type a new task and Apex starts it now (20 Dec 2026). The task
+   is added to today's Daily Planner note, tagged #concierge, and done with web
+   search ("find me Christmas presents"); the result opens in Outputs. ---- */
+function DoTaskBox({ onAdded }){
+  const inputId = 'td-do-' + React.useId().replace(/:/g,'');
+  const [text,setText]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [note,setNote]=useState('');
+  const submit=async e=>{
+    e.preventDefault();
+    const tx=text.trim(); if(!tx || busy) return;
+    setBusy(true); setNote('');
+    try{
+      const r=await fetch(`${API}/task-outputs/new`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:tx, web:true})});
+      let b=null; try{ b=await r.json(); }catch(err){}
+      if(!r.ok) throw new Error((b&&b.detail)||('HTTP '+r.status));
+      setText('');
+      setNote('Added to today and started. Apex is searching the web; the result opens in Outputs.');
+      const id=b && b.output && b.output.id;
+      if(id) window.dispatchEvent(new CustomEvent('cc-open-output',{detail:{id}}));
+      if(onAdded) onAdded();
+    }catch(err){
+      setNote('Could not start it: '+((err && err.message) || err)+'. Your text is still in the box.');
+    }
+    setBusy(false);
+  };
+  return (
+    <section className="td-card">
+      <h2 className="td-h">Ask Apex to do something</h2>
+      <form className="td-cap" onSubmit={submit} style={{marginTop:0}}>
+        <label htmlFor={inputId} style={{position:'absolute',left:-9999}}>New task for Apex</label>
+        <input id={inputId} value={text} onChange={e=>setText(e.target.value)} disabled={busy}
+          placeholder="e.g. Find Christmas presents for Mum and Dad under $80"/>
+        <button type="submit" disabled={busy || !text.trim()}>{busy?'Starting…':'Do it'}</button>
+      </form>
+      {note && <div className="td-capnote" role="status">{note}</div>}
+    </section>);
 }
 
 /* ---- Capture with an offline queue (Phase 3). A capture made with no

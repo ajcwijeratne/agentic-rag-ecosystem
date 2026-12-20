@@ -108,7 +108,8 @@ def playbooks() -> dict[str, dict[str, Any]]:
 
 
 def _phrase_re(phrase: str) -> re.Pattern:
-    return re.compile(r"\b" + r"\s+".join(re.escape(w) for w in phrase.split()) + r"\b", re.I)
+    """A phrase as whole words, plural allowed: "christmas present" finds "Christmas presents"."""
+    return re.compile(r"\b" + r"\s+".join(re.escape(w) for w in phrase.split()) + r"(?:e?s)?\b", re.I)
 
 
 def match(task: dict[str, Any]) -> str | None:
