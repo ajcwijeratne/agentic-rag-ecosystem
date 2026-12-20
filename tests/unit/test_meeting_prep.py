@@ -91,7 +91,7 @@ def _start(task):
     ("Learning Design Leads sync", {"attendees": [{"email": "kari@oes.edu.au", "name": "Kari"}]}, mp.OES),
     ("Pilot check", {"attendees": [], "organizer": "lead@swinburneonline.edu.au"}, mp.OES),
     ("Lunch", {"attendees": [{"email": "mum@gmail.com", "name": "Mum"}]}, mp.MEETING),
-    ("Swinburne proposal", {}, mp.TASK),              # a WijerCo client: not OES by the word alone
+    ("Swinburne proposal", {}, mp.OES),               # Aaron, 20 Dec 2026: Swinburne counts
 ])
 def test_decide(title, info, expected):
     full = {"attendees": [], "organizer": "", "description": "", **info}

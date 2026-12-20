@@ -15,8 +15,7 @@ How an event is read (decide()):
 
   * OES meeting when an attendee's or the organiser's address is at an OES
     domain (OES_MEETING_DOMAINS), or the title or description says OES,
-    Swinburne Online or #OES (plain "Swinburne" is not enough: it is also
-    a WijerCo client).
+    #OES or Swinburne (Aaron, 20 Dec 2026: Swinburne counts).
   * Other meeting when it has other people on it, or its title says it is
     one (meeting, catch-up, 1:1, standup, workshop, interview...). It gets
     the same prep, with the same notes and mail when they exist.
@@ -47,7 +46,7 @@ TASK, MEETING, OES = "task", "meeting", "oes"
 
 OES_DOMAINS = tuple(d.strip().lower().lstrip("@") for d in os.getenv(
     "OES_MEETING_DOMAINS", "oes.edu.au,swin.edu.au,swinburneonline.edu.au").split(",") if d.strip())
-_OES_WORDS = re.compile(r"(?:#oes\b|\boes\b|\bswinburne online\b|\bswin online\b)", re.I)
+_OES_WORDS = re.compile(r"(?:#oes\b|\boes\b|\bswinburne\b|\bswin online\b)", re.I)
 _MEETING_WORDS = re.compile(
     r"\b(?:meeting|meet with|catch[- ]?up|1[:\- ]?on[:\- ]?1|1:1|one[- ]on[- ]one|stand[- ]?up|sync|check[- ]?in|"
     r"workshop|interview|webinar|briefing|committee|board|call with|chat with|session with|retro|"
