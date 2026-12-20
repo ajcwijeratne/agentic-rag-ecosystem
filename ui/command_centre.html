@@ -5122,7 +5122,7 @@ function taskPayload(row, today){
     return {text:c.title||row.title, source:'email', record_id:c.record_id||'', due:(c.due_at||'').slice(0,10), counterparty:c.counterparty||''}; }
   const k=row.task||{};
   return {text:k.text||row.title, source:k.origin==='meeting'?'meeting':'planner', path:k.path||'', src:k.src||'',
-          due:k.due||'', sched:k.sched||'', prio:k.prio||''};
+          due:k.due||'', sched:k.sched||'', prio:k.prio||'', raw:(k.raw||'').slice(0,500)};
 }
 async function startTaskOutput(payload, again){
   const r=await fetch(`${API}/task-outputs/start`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:payload, again:!!again})});

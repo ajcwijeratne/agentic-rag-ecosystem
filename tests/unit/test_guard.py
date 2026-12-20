@@ -37,7 +37,8 @@ def table(monkeypatch):
 # ------------------------------------------------------------- the table
 
 def test_every_tool_on_wijerco_today_is_placed():
-    """The 19 local tools and the 2 n8n tools live on 13 Dec 2026."""
+    """The 19 local tools and the 2 n8n tools live on 13 Dec 2026, plus the two
+    read-only web tools of 20 Dec 2026 (task concierge)."""
     from orchestrator.agent_executor import _LOCAL_TOOL_NAMES
 
     placed = (yaml.safe_load((guard._TOOLS_PATH).read_text(encoding="utf-8")) or {})["tools"]
@@ -45,7 +46,7 @@ def test_every_tool_on_wijerco_today_is_placed():
     assert not missing, f"local tools with no tier: {missing}"
     for name in ("call_wijerco_agent", "call_wijerco_quality"):
         assert name in placed
-    assert len(placed) == 21
+    assert len(placed) == 23
 
 
 def test_aarons_placements_of_13_december():
