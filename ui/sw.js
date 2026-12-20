@@ -1,10 +1,26 @@
 /* Command Centre service worker.
-   Network-first: always fetch the live page from the orchestrator, fall back to
-   cache only when offline. Shell requests bypass the browser HTTP cache so a
-   new deploy can never be masked by a stale cached page. Bump CACHE to force
-   every client to update on its next navigation. */
-const CACHE = "cc-shell-v12";
-const SHELL = ["/app/command_centre.html", "/app/manifest.webmanifest"];
+   Network-first: always fetch live resources from the orchestrator, falling back
+   to cache only when offline. Only res.ok responses are cached, API failures
+   return 503 JSON, non-navigation asset failures return a network error, and
+   only navigation requests fall back to the cached command_centre.html shell. */
+const CACHE = "cc-shell-v13";
+const SHELL = [
+  "/app/command_centre.html",
+  "/app/manifest.webmanifest",
+  "/app/dist/command_centre.bundle.js",
+  "/app/dist/command_centre.css",
+  "/app/apex_voice.js",
+  "/app/apex_outputs.js",
+  "/app/icons/icon-192.png",
+];
+
+function isShellPath(pathname) {
+  return SHELL.includes(pathname);
+}
+
+function isStaticAssetPath(pathname) {
+  return pathname.startsWith("/app/") || /\.(?:js|css|png|svg|ico|webmanifest|map|woff2?)$/i.test(pathname);
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -25,18 +41,45 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
-  if (req.method !== "GET") return; // never cache API POSTs etc.
-  const isShell = req.mode === "navigate" || SHELL.some((p) => req.url.endsWith(p));
+  if (req.method !== "GET") return;
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch (e) {
+    return;
+  }
+  if (url.origin !== self.location.origin) return;
+
+  const isNav = req.mode === "navigate";
+  const isShell = isNav || isShellPath(url.pathname);
+  const isApi = !isNav && !isStaticAssetPath(url.pathname);
+
   event.respondWith(
     fetch(isShell ? new Request(req.url, { cache: "reload" }) : req)
       .then((res) => {
-        if (isShell) {
+        if (isShell && res.ok) {
           const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+          const key = isShellPath(url.pathname) ? url.pathname : req;
+          caches.open(CACHE).then((c) => c.put(key, copy)).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(req).then((m) => m || caches.match("/app/command_centre.html")))
+      .catch(async () => {
+        if (isApi) {
+          return new Response(JSON.stringify({ error: "offline" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const cached = await caches.match(req, { ignoreSearch: isShellPath(url.pathname) })
+          || (isShellPath(url.pathname) ? await caches.match(url.pathname) : null);
+        if (cached) return cached;
+        if (isNav) {
+          const shell = await caches.match("/app/command_centre.html");
+          if (shell) return shell;
+        }
+        return Response.error();
+      })
   );
 });
 
@@ -71,4 +114,3 @@ self.addEventListener("notificationclick", (event) => {
     })
   );
 });
-

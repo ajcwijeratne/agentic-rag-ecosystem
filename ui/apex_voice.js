@@ -1368,7 +1368,19 @@
       });
       const voices = (tts.status && tts.status.voices) || [];
       if (d.voiceSel.options.length !== voices.length + 1) {
-        d.voiceSel.innerHTML = '<option value="">Default</option>' + voices.map((v) => `<option value="${v.id}">${v.id} · ${v.label}</option>`).join("");
+        while (d.voiceSel.firstChild) d.voiceSel.removeChild(d.voiceSel.firstChild);
+        const defOpt = document.createElement("option");
+        defOpt.value = "";
+        defOpt.textContent = "Default";
+        d.voiceSel.appendChild(defOpt);
+        voices.forEach((v) => {
+          const opt = document.createElement("option");
+          const id = v && v.id != null ? String(v.id) : "";
+          const label = v && v.label != null ? String(v.label) : "";
+          opt.value = id;
+          opt.textContent = label ? `${id} · ${label}` : id;
+          d.voiceSel.appendChild(opt);
+        });
         d.voiceSel.value = settings.ttsVoice;
       }
     },
