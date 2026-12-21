@@ -67,6 +67,15 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _publish_event(topic: str, payload: dict[str, Any]) -> None:
+    try:
+        from .event_bus import publish
+
+        publish(topic, payload)
+    except Exception as exc:  # noqa: BLE001 - event bus never stops the Guard or ledger
+        logger.debug("guard event_bus publish (%s) failed: %s", topic, exc)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Ledger
 # ─────────────────────────────────────────────────────────────────────────────
@@ -104,14 +113,27 @@ def record(kind: str, action: str = "", result: str = "", *, rule: str | None = 
            detail: dict[str, Any] | None = None) -> str | None:
     """Write one ledger row. Never raises: the ledger must not stop the work."""
     row_id = str(uuid.uuid4())
+    at = _now()
+    resolved_route = route or current_route()
     try:
         with _db() as conn:
             conn.execute(
                 "INSERT INTO ledger (id, at, kind, action, result, rule, route, actor, detail) "
                 "VALUES (?,?,?,?,?,?,?,?,?)",
-                (row_id, _now(), kind, action, result, rule, route or current_route(), actor,
+                (row_id, at, kind, action, result, rule, resolved_route, actor,
                  json.dumps(detail or {}, ensure_ascii=False, default=str)[:4000]),
             )
+        _publish_event("ledger", {
+            "id": row_id,
+            "at": at,
+            "kind": kind,
+            "action": action,
+            "result": result,
+            "rule": rule,
+            "route": resolved_route,
+            "actor": actor,
+            "detail": detail or {},
+        })
         return row_id
     except Exception as exc:
         logger.warning("guard ledger write failed: %s", exc)
@@ -258,7 +280,17 @@ def queue_tool_call(tool: str, display: str | None, args: dict[str, Any], *, tie
                              kwargs={"url": push.app_url("approvals")}, daemon=True).start()
     except Exception:
         pass
-    return get_action(action_id) or {"action_id": action_id}
+    action = get_action(action_id) or {"action_id": action_id}
+    _publish_event("guard_action", {
+        "action_id": action_id,
+        "tool": tool,
+        "display": display or tool,
+        "tier": tier,
+        "route": action.get("route") or current_route(),
+        "reason": reason,
+        "status": "proposed",
+    })
+    return action
 
 
 def get_action(action_id: str) -> dict[str, Any] | None:
@@ -283,6 +315,18 @@ def _set_action(action_id: str, status: str, result: Any = None) -> None:
         conn.execute("UPDATE guard_actions SET status=?, result=?, updated_at=? WHERE action_id=?",
                      (status, json.dumps(result, ensure_ascii=False, default=str)[:20000]
                       if result is not None else None, _now(), action_id))
+    try:
+        action = get_action(action_id) or {}
+        _publish_event("guard_action", {
+            "action_id": action_id,
+            "tool": action.get("tool"),
+            "display": action.get("display"),
+            "tier": action.get("tier"),
+            "status": status,
+            "result": action.get("result") if action else result,
+        })
+    except Exception as exc:  # noqa: BLE001 - event bus never affects guard state
+        logger.debug("guard_action publish failed: %s", exc)
 
 
 def pending() -> list[dict[str, Any]]:

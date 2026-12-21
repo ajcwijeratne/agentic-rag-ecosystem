@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import uuid
@@ -38,6 +39,17 @@ GATES = (
 )
 
 _DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
+
+logger = logging.getLogger(__name__)
+
+
+def _publish_approval(payload: dict[str, Any]) -> None:
+    try:
+        from orchestrator.event_bus import publish
+
+        publish("approval", payload)
+    except Exception as exc:  # noqa: BLE001 - event bus never affects governance
+        logger.debug("governance event_bus publish failed: %s", exc)
 
 
 def _now() -> str:
@@ -94,6 +106,30 @@ def check(gate: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
     if approval and approval.get("status") == "rejected":
         return {"ok": False, "reason": "rejected", "approval": approval}
     return {"ok": False, "reason": f"{gate} approval required"}
+
+
+def request_gate(
+    gate: str,
+    target_id: str,
+    actor: str = "system",
+    note: str = "",
+    reason: str = "",
+) -> dict[str, Any]:
+    """Announce a gate request on the audit log and real-time event bus."""
+    if gate not in GATES:
+        raise ValueError(f"unknown gate: {gate}")
+    payload = {
+        "gate": gate,
+        "target_id": str(target_id),
+        "status": "requested",
+        "actor": actor,
+        "at": _now(),
+        "note": note,
+        "reason": reason or f"{gate} approval required",
+    }
+    audit_log("governance.request", payload)
+    _publish_approval(payload)
+    return payload
 
 
 def approve(gate: str, target_id: str, actor: str = "operator", note: str = "", status: str = "approved") -> dict:
@@ -159,6 +195,15 @@ def approve(gate: str, target_id: str, actor: str = "operator", note: str = "", 
             deliverables.on_gate_decision(row)
         except Exception as exc:  # noqa: BLE001 - approval is recorded regardless
             audit_log("deliverables.hook_error", {"target_id": target_id, "error": str(exc)[:300]})
+    _publish_approval({
+        "id": row["id"],
+        "gate": gate,
+        "target_id": str(target_id),
+        "status": status,
+        "actor": actor,
+        "at": row["at"],
+        "note": note,
+    })
     return row
 
 
