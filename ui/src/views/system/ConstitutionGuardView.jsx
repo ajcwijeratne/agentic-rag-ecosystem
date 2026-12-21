@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson } from "../../api.js";
 import { Stamp, ViewHead } from "../../components/Shared.jsx";
-import { usePolling } from "../../context.jsx";
+import { useEventBus, useEventSubscription, usePolling } from "../../context.jsx";
 
 const ARTICLE_TITLES = {
   identity: "1. Identity",
@@ -20,6 +20,7 @@ const TIER_BADGES = {
 };
 
 export function ConstitutionGuardView() {
+  const { isLive } = useEventBus();
   const [section, setSection] = useState("rules"); // rules | tools | actions | ledger
   const [constitution, setConstitution] = useState(null);
   const [toolsData, setToolsData] = useState(null);
@@ -81,7 +82,17 @@ export function ConstitutionGuardView() {
     loadStatic();
   }, [loadStatic]);
 
-  usePolling(loadDynamic, 20000, { enabled: true, immediate: true });
+  const liveReloadTimer = useRef(0);
+  useEffect(() => () => clearTimeout(liveReloadTimer.current), []);
+
+  usePolling(loadDynamic, isLive ? 120000 : 20000, { enabled: true, immediate: true });
+
+  useEventSubscription(["ledger", "guard_action"], () => {
+    clearTimeout(liveReloadTimer.current);
+    liveReloadTimer.current = setTimeout(() => {
+      loadDynamic();
+    }, 250);
+  });
 
   const allRules = constitution?.items || [];
   const rulesByArticle = useMemo(() => {

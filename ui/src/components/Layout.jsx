@@ -9,6 +9,7 @@ import {
   jobOf,
   PHONE_MQ,
   useAuth,
+  useEventBus,
   useIsPhone,
   usePolling,
   VIEW_LABELS,
@@ -221,6 +222,7 @@ const MAX_VOICE_BACKOFF_MS = 30000;
 
 export function Layout() {
   const { openAuth, statusSummary } = useAuth();
+  const { isLive } = useEventBus();
   const [sessionId, setSessionId] = useState(() => crypto.randomUUID());
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
@@ -325,7 +327,7 @@ export function Layout() {
         // ignore
       }
     },
-    60000,
+    isLive ? 120000 : 60000,
     { enabled: true, immediate: true }
   );
 
@@ -1379,17 +1381,9 @@ export function Layout() {
               </button>
               <button
                 type="button"
+                className="cost-pill-btn"
                 onClick={() => setShowCost(true)}
-                style={{
-                  background: "var(--pine-tint)",
-                  border: "1px solid rgba(52,224,200,.35)",
-                  color: "var(--pine)",
-                  borderRadius: 999,
-                  padding: "5px 14px",
-                  cursor: "pointer",
-                  fontSize: 13,
-                  fontWeight: 600,
-                }}
+                title="Inspect session and provider spend"
               >
                 {fmtCost(sessionCost)}
               </button>
@@ -1409,7 +1403,7 @@ export function Layout() {
             {view === "approvals" && (
               <ApprovalsView setView={setView} onCount={setPhoneQueue} />
             )}
-            {view === "brief" && <BriefView />}
+            {view === "brief" && <BriefView setView={setView} />}
             {view === "connections" && <ConnectionsView />}
             {view === "constitution" && <ConstitutionGuardView />}
             {view === "harness-proposals" && <HarnessView />}

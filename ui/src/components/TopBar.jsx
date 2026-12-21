@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { API, assistantName } from "../api.js";
-import { jobOf, useAuth, usePolling, VIEW_LABELS } from "../context.jsx";
+import { jobOf, useAuth, useEventBus, usePolling, VIEW_LABELS } from "../context.jsx";
 import { fmtCost } from "./Shared.jsx";
 
 export function ApexMini() {
@@ -28,6 +28,7 @@ export function ApexMini() {
 
 export function TopBar({ view, setView, sessionCost, voice, advanced, setAdvanced }) {
   const { role, openAuth, localOnly, localModel, statusSummary } = useAuth();
+  const { status: busStatus, isLive } = useEventBus();
   const [queue, setQueue] = useState(null);
   const [spend, setSpend] = useState(null);
   const [clock, setClock] = useState("--:--");
@@ -119,6 +120,24 @@ export function TopBar({ view, setView, sessionCost, voice, advanced, setAdvance
       </span>
 
       <div className="apx-meters">
+        <span
+          className={`stream-status-pill ${
+            isLive ? "live" : busStatus === "connecting" ? "connecting" : "offline"
+          }`}
+          role="status"
+          aria-live="polite"
+          title={
+            isLive
+              ? "Real-time SSE event stream connected"
+              : busStatus === "connecting"
+                ? "Connecting to real-time event stream — polling active"
+                : "Polling fallback active (real-time SSE stream offline)"
+          }
+        >
+          <span className="dot" aria-hidden="true" />
+          <span>{isLive ? "LIVE" : "SYNC"}</span>
+        </span>
+
         {localOnly && (
           <span
             className="local-only-pill"
@@ -139,7 +158,10 @@ export function TopBar({ view, setView, sessionCost, voice, advanced, setAdvance
           onClick={() => openAuth()}
           title={`Signed in as ${roleKey} — click to enter, rotate, or clear X-API-Key`}
         >
-          <span>Role: {roleKey}</span>
+          <span>
+            <span className="role-prefix">Role: </span>
+            {roleKey}
+          </span>
         </button>
 
         {setAdvanced && (

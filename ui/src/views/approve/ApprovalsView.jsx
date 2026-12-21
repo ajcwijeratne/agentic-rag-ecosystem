@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { API } from "../../api.js";
 import { Stamp } from "../../components/Shared.jsx";
-import { useAdvanced, usePolling } from "../../context.jsx";
+import { useAdvanced, useEventBus, useEventSubscription, usePolling } from "../../context.jsx";
 
 const GATE_LABELS = {
   client_sensitive: "Client document",
@@ -20,6 +20,7 @@ const gateLabel = (g) => GATE_LABELS[g] || String(g || "gate").replace(/_/g, " "
 
 export function ApprovalsView({ setView, onCount }) {
   const advanced = useAdvanced();
+  const { isLive } = useEventBus();
   const [loadedAt, setLoadedAt] = useState(0);
   const [sum, setSum] = useState(null);
   const [gates, setGates] = useState(null);
@@ -54,7 +55,17 @@ export function ApprovalsView({ setView, onCount }) {
     if (onCount) onCount(gi.length + pi.length);
   }, [onCount]);
 
-  usePolling(load, 30000, { enabled: true, immediate: true });
+  const liveReloadTimer = useRef(0);
+  useEffect(() => () => clearTimeout(liveReloadTimer.current), []);
+
+  usePolling(load, isLive ? 120000 : 30000, { enabled: true, immediate: true });
+
+  useEventSubscription(["approval", "guard_action"], () => {
+    clearTimeout(liveReloadTimer.current);
+    liveReloadTimer.current = setTimeout(() => {
+      load();
+    }, 180);
+  });
 
   useEffect(() => {
     if (!toast) return undefined;

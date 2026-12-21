@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "../api.js";
-import { usePolling } from "../context.jsx";
+import { useEventBus, useEventSubscription, usePolling } from "../context.jsx";
 
 export function DaemonControl() {
+  const { isLive } = useEventBus();
   const [open, setOpen] = useState(false);
   const [st, setSt] = useState(null);
   const [err, setErr] = useState(false);
@@ -21,7 +22,11 @@ export function DaemonControl() {
     }
   }, []);
 
-  usePolling(refresh, 30000, { enabled: true, immediate: true });
+  usePolling(refresh, isLive ? 120000 : 30000, { enabled: true, immediate: true });
+
+  useEventSubscription("daemon", () => {
+    refresh();
+  });
 
   useEffect(() => {
     if (!open) return undefined;
