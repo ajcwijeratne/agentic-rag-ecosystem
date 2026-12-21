@@ -21,7 +21,7 @@ How an event is read (decide()):
     the same prep, with the same notes and mail when they exist.
   * Otherwise a task: no one else is invited and nothing says meeting.
 
-Meeting notes are the vault's 10_Meetings notes (Wispr and others) whose name
+Meeting notes are the vault's 03_Meetings notes (Wispr and others) whose name
 or text shares the meeting's title words or names an attendee, newest first.
 Emails are the Gmail items already synced into records: from or to an
 attendee, or with a subject that shares the title's words, bulk mail left out.
@@ -51,7 +51,7 @@ _MEETING_WORDS = re.compile(
     r"\b(?:meeting|meet with|catch[- ]?up|1[:\- ]?on[:\- ]?1|1:1|one[- ]on[- ]one|stand[- ]?up|sync|check[- ]?in|"
     r"workshop|interview|webinar|briefing|committee|board|call with|chat with|session with|retro|"
     r"review meeting|planning session|town ?hall|all[- ]hands|kick[- ]?off|debrief)\b", re.I)
-NOTES_FOLDER = "10_Meetings"
+NOTES_FOLDER = "03_Meetings"
 MAX_NOTES = 4
 MAX_EMAILS = 5
 _STOP = {"the", "and", "for", "with", "meeting", "weekly", "monthly", "catch", "up", "sync", "call",

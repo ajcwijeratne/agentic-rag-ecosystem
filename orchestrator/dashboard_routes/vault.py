@@ -10,9 +10,10 @@ from typing import Any
 
 from common.security import audit_log
 
-CC_FOLDER = "13_Command Centre"
-WRITING_PIPELINE_FOLDER = "09_Writing Pipline"
+CC_FOLDER = "07_Command_Centre"
+WRITING_PIPELINE_FOLDER = "04_Content"
 WRITING_PIPELINE_FALLBACKS = [
+    "04_Content",
     "09_Writing Pipline",
     "09_Writing Pipeline",
 ]
@@ -354,13 +355,13 @@ SEED_PRODUCTIVITY = {
         {"title": "MBA ReDesign", "status": "not started", "st": "st-mute", "next": "", "pct": 0},
     ],
     "weekly": {"title": "Week 23 - 2026", "focus": ["Hold the 5pm hard stop 4/5 days"], "revenue": None, "passive": None, "leads": None, "energy": None},
-    "inbox": [{"text": "Idea: andragogy explainer thread", "src": "07_Thinking", "due": None, "prio": ""}],
+    "inbox": [{"text": "Idea: andragogy explainer thread", "src": "05_Knowledge", "due": None, "prio": ""}],
     "counts": {"open": 18, "surfaced": 6, "inbox": 3},
     "wip": {"count": 4, "limit": 3, "over": True, "flagged": 5},
     "goals": {"items": [{"tag": "OES", "count": 5, "weight": 14, "color": "#1f4d3f"}, {"tag": "Product", "count": 3, "weight": 7, "color": "#c28f1e"}, {"tag": "Profile", "count": 2, "weight": 6, "color": "#3f6f8f"}], "untagged": 4, "total": 10},
     "review": {
         "closed": [{"text": "Ship triage agent v1 to OES", "src": "2026-06-23", "done": "2026-06-23"}],
-        "waiting": [{"text": "Platform team API spec", "src": "05_Projects", "sub": "started 9d ago"}],
+        "waiting": [{"text": "Platform team API spec", "src": "02_Projects", "sub": "started 9d ago"}],
         "attention": [{"text": "Review assessment-turnaround pilot data", "src": "2026-06-12", "sub": "overdue 5d"}],
         "momentum": {"this": 1, "prev": 3},
     },

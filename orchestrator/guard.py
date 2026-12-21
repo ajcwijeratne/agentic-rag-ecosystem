@@ -393,7 +393,7 @@ def on_gate_decision(row: dict[str, Any]) -> None:
 
 # Vault folders that hold work content (Aaron, 23 Nov 2026: these stay indexed
 # and may reach cloud models; each such call is logged).
-_VAULT_WORK_FOLDERS = ("04_Daily/", "10_Meetings/")
+_VAULT_WORK_FOLDERS = ("01_Cadence/Daily/", "03_Meetings/")
 # Classes no cloud model may see (data.work-local; home is presence, Phase E).
 _LOCAL_ONLY_CLASSES = {"work", "home"}
 

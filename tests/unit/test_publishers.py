@@ -13,7 +13,7 @@ def publishing(tmp_path, monkeypatch):
     monkeypatch.setenv("MEDIA_DB_PATH", str(db))
     monkeypatch.setenv("PUBLICATION_DB_PATH", str(db))
     monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(vault))
-    monkeypatch.setenv("WRITING_PIPELINE_PATH", "09_Writing Pipline")
+    monkeypatch.setenv("WRITING_PIPELINE_PATH", "04_Content")
     from orchestrator import governance, production
     from publishers import linkedin, obsidian, service, store, youtube
 
@@ -108,7 +108,7 @@ async def test_obsidian_sync_starts_only_when_linkedin_handoff_is_ready(publishi
     assert publication["status"] == "handoff_ready"
     assert note.parent.name == "03_Ready"
     assert "Final governed copy." in note.read_text(encoding="utf-8")
-    assert not list((vault / "09_Writing Pipline" / "00_Ideas").glob("*.md"))
+    assert not list((vault / "04_Content" / "00_Ideas").glob("*.md"))
 
 
 def test_confirmation_moves_same_obsidian_note_to_published(publishing):

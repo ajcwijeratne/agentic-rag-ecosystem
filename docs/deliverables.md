@@ -19,7 +19,7 @@ The registry is `orchestrator/doc_types.py`.
 
 ## Where things live
 
-- Record and source of truth: `<vault>/13_Command Centre/Deliverables/<id>.md`.
+- Record and source of truth: `<vault>/07_Command_Centre/Deliverables/<id>.md`.
   The frontmatter is the record; the body is the document. Anything after the
   line `%% wijerco:working-notes %%` is working notes (brief, evidence gaps,
   quality reviews, drawer agent output) and is never rendered.

@@ -17,7 +17,7 @@ What changes is how that note is made when the task is a life task:
     two tools, web_search and fetch_page (orchestrator/web.py), unattended, so
     the Guard holds anything that sends, books or pays.
   * Aaron's standing preferences (household, diet, budget, shops, suburb) come
-    from one vault note, 13_Command Centre/Concierge.md. It is created with
+    from one vault note, 07_Command_Centre/Concierge.md. It is created with
     empty fields the first time it is needed; he fills it in once.
 
 Work tasks keep the draft they had: the playbook phrases are narrow on purpose.

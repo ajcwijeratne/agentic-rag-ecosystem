@@ -3,7 +3,7 @@
 Phase 4, 29 Nov 2026. Aaron's choice of where it goes: a Telegram message on
 Sunday evening, a phone alert on Monday at 7am that opens it in the Command
 Centre (Today, Daily brief), and a note in the vault under
-13_Command Centre/Weekly Reports.
+07_Command_Centre/Weekly Reports.
 
 The week runs Monday to Sunday in local time. Every figure is read from
 records the system already keeps; nothing here calls a model:
@@ -29,7 +29,7 @@ from typing import Any
 _ROOT = Path(__file__).resolve().parent.parent
 DAEMON_LOG = _ROOT / "logs" / "daemon.jsonl"
 REPORT_DIR = Path(os.getenv("WEEKLY_REPORT_DIR", str(_ROOT / "data" / "weekly_reports")))
-VAULT_FOLDER = "13_Command Centre/Weekly Reports"
+VAULT_FOLDER = "07_Command_Centre/Weekly Reports"
 
 
 def week_id(day: datetime) -> str:

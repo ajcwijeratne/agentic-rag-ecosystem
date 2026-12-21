@@ -2,7 +2,7 @@
    Apex outputs  ·  ui/apex_outputs.js
    --------------------------------------------------------------------------
    The browser side of orchestrator/outputs.py: documents Apex drafts on
-   request, saved as markdown notes in the vault (13_Command Centre/Outputs).
+   request, saved as markdown notes in the vault (07_Command_Centre/Outputs).
 
      ApexOutputs.detect(text)            is this a document request?
      ApexOutputs.draft(request, opts)    start one; resolves to its doc_start

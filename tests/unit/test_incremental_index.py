@@ -106,13 +106,13 @@ async def test_index_vault_full_reembeds_everything(env):
 
 def test_load_vault_skips_archive_and_tool_folders(env):
     idx, _, vault = env
-    (vault / "13_Command Centre" / "_archive" / "Engagements").mkdir(parents=True)
-    (vault / "13_Command Centre" / "_archive" / "Engagements" / "old.md").write_text("retired", encoding="utf-8")
+    (vault / "07_Command_Centre" / "_archive" / "Engagements").mkdir(parents=True)
+    (vault / "07_Command_Centre" / "_archive" / "Engagements" / "old.md").write_text("retired", encoding="utf-8")
     (vault / ".stversions").mkdir()
     (vault / ".stversions" / "x.md").write_text("old version", encoding="utf-8")
-    (vault / "13_Command Centre" / "live.md").write_text("live", encoding="utf-8")
+    (vault / "07_Command_Centre" / "live.md").write_text("live", encoding="utf-8")
     (vault / "_archive.md").write_text("a note named like the folder is kept", encoding="utf-8")
-    assert sorted(r for r, _, _ in idx.load_vault(vault)) == ["13_Command Centre/live.md", "_archive.md"]
+    assert sorted(r for r, _, _ in idx.load_vault(vault)) == ["07_Command_Centre/live.md", "_archive.md"]
 
 
 @respx.mock

@@ -53,12 +53,12 @@ The application is structured around 5 top-level jobs (desktop nav and phone bot
 Backs Aaron's daily cockpit, planner, agenda, and personal Google Workspace sync.
 
 ### `GET /productivity/today`
-Returns today's schedule, high-priority tasks from Obsidian Daily Planner (`04_Daily`), and current focus items.
+Returns today's schedule, high-priority tasks from Obsidian Daily Planner (`01_Cadence/Daily`), and current focus items.
 - **Role**: `operator`
 - **Response**: `{"date": "2026-12-20", "schedule": [...], "tasks": [...], "notes": "..."}`
 
 ### `GET /productivity/overview`
-High-level overview of active projects in `05_Projects/`, upcoming deadlines, and operational metrics.
+High-level overview of active projects in `02_Projects/`, upcoming deadlines, and operational metrics.
 - **Role**: `operator`
 - **Response**: `{"projects": [...], "stats": {"active": 4, "tasks_due": 7}}`
 
@@ -66,12 +66,12 @@ High-level overview of active projects in `05_Projects/`, upcoming deadlines, an
 Appends a quick note or task to today's daily note or specified project note. Snapshots the note to `logs/vault_backups/` and appends an audit event to `logs/audit.jsonl`.
 - **Role**: `admin`
 - **Body**: `{"text": "Schedule curriculum review", "target": "daily"|"project", "project": "..."}`
-- **Response**: `{"ok": true, "path": "04_Daily/2026-12-20.md"}`
+- **Response**: `{"ok": true, "path": "01_Cadence/Daily/2026-12-20.md"}`
 
 ### `POST /productivity/task/update`
 Updates task completion checkbox in Obsidian notes (`- [ ]` -> `- [x]`).
 - **Role**: `admin`
-- **Body**: `{"path": "04_Daily/2026-12-20.md", "task_text": "Review draft", "done": true}`
+- **Body**: `{"path": "01_Cadence/Daily/2026-12-20.md", "task_text": "Review draft", "done": true}`
 - **Response**: `{"ok": true, "done": true}`
 
 ### `GET /operating/daily-brief`
@@ -237,7 +237,7 @@ Proposes a new Gmail draft or tentative calendar hold. Action sits in `proposed`
 Production boards, client deliverables, writing pipeline, media moments, and real-time document drafting.
 
 ### Deliverables
-Managed under `13_Command Centre/Deliverables/` and `data/media.db`:
+Managed under `07_Command_Centre/Deliverables/` and `data/media.db`:
 - `GET /deliverables`: Flat list of reviewed deliverable notes.
 - `POST /deliverables`: Initialize new deliverable draft.
 - `GET /deliverables/types`: Available format templates (`pdf_briefing`, `executive_memo`, `strategy_deck`).
@@ -250,7 +250,7 @@ Managed under `13_Command Centre/Deliverables/` and `data/media.db`:
 - `POST /deliverables/{did}/archive`: Move deliverable to `_archive/`.
 
 ### Content Pipeline
-Backs the writing Kanban board (`09_Writing Pipline/`):
+Backs the writing Kanban board (`04_Content/`):
 - `GET /content/pipeline`: Columns object: `{"Ideas": [...], "Drafts": [...], "Editing": [...], "Ready": [...], "Published": [...]}`.
 - `POST /content/action`: Executes stage action (`brief`, `evidence`, `draft`, `voice`, `review`, `publish`). Appends output to file and moves file between stage folders.
 - `POST /content/ideas`: Creates a new card and markdown file in `00_Ideas/`.

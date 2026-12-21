@@ -10,7 +10,7 @@ This module reads the rules for the rest of the system:
   rules()            every rule as a dict
   rule(rule_id)      one rule
   summary()          counts and the open gaps, for GET /constitution
-  mirror_to_vault()  copy CONSTITUTION.md to 13_Command Centre/Constitution.md
+  mirror_to_vault()  copy CONSTITUTION.md to 07_Command_Centre/Constitution.md
 
 The repo is the master copy (Aaron, 13 Dec 2026). The vault copy is
 overwritten each time and starts with a line saying so, so an edit made in
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent / "constitution"
 RULES_PATH = ROOT / "rules.yaml"
 TEXT_PATH = ROOT / "CONSTITUTION.md"
-VAULT_NOTE = "13_Command Centre/Constitution.md"
+VAULT_NOTE = "07_Command_Centre/Constitution.md"
 ARTICLES = ("identity", "authority", "data", "spend", "memory", "conduct", "change")
 
 _VAULT_HEADER = (

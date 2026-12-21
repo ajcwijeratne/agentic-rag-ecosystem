@@ -11,7 +11,7 @@ Each rule is marked with what stands behind it today.
 
 The Guard (`orchestrator/guard.py`) checks every tool call, every model call that carries retrieved content, and every answer, and records each decision in one ledger (GET /ledger).
 
-A read-only copy of this file is kept in the vault at `13_Command Centre/Constitution.md`. Edit the copy in the repo, never the vault copy.
+A read-only copy of this file is kept in the vault at `07_Command_Centre/Constitution.md`. Edit the copy in the repo, never the vault copy.
 
 ## Article 1. Identity
 
@@ -43,7 +43,7 @@ A read-only copy of this file is kept in the vault at `13_Command Centre/Constit
 
 `data.personal-google-cloud` Personal Gmail (no work mail arrives there), Google Calendar and the Drive folder are personal data and may use cloud models. Every item from them is labelled personal. Decided 23 Nov 2026. Enforced.
 
-`data.vault-work-notes` Work notes already in the vault (Daily Planner summaries in 04_Daily, Wispr meeting notes in 10_Meetings) stay indexed and may reach cloud models. Each request that sends them to a cloud model is logged. Decided 23 Nov 2026. Enforced.
+`data.vault-work-notes` Work notes already in the vault (Daily Planner summaries in 01_Cadence/Daily, Wispr meeting notes in 03_Meetings) stay indexed and may reach cloud models. Each request that sends them to a cloud model is logged. Decided 23 Nov 2026. Enforced.
 
 `data.drive-one-folder` Drive indexing reads one folder only, WijerCo. Decided 24 Nov 2026. Enforced.
 

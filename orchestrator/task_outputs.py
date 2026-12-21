@@ -10,7 +10,7 @@ file. This is that step. It adds no new drafter and no new task list:
     dashboard._today_vault() from the vault (today's daily note, tasks due or
     scheduled today, and meeting actions carried forward).
   * The output is an ordinary Outputs note, drafted by outputs.start() into
-    <vault>/13_Command Centre/Outputs/, so it appears in the Command Centre's
+    <vault>/07_Command_Centre/Outputs/, so it appears in the Command Centre's
     Outputs list and opens in Obsidian like any other.
 
 The operating daemon calls run_once() once per cycle, from TASK_OUTPUTS_HOUR

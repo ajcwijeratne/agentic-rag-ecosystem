@@ -3,7 +3,7 @@ Outputs: documents Apex writes on request, saved as markdown in the vault
 =========================================================================
 
 "Draft a content brief from the latest sector intel", said or typed, becomes a
-note in `<vault>/13_Command Centre/Outputs/`, written live into the Command
+note in `<vault>/07_Command_Centre/Outputs/`, written live into the Command
 Centre's document pane as it is generated. Ordinary questions are untouched:
 only a request to draft, write, build or prepare a named kind of document
 (brief, plan, proposal, report, agenda...) opens a document.

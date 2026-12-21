@@ -107,7 +107,7 @@ def client(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(outputs.router)
     with TestClient(app) as c:
-        yield c, tmp_path / "vault" / "13_Command Centre" / "Outputs"
+        yield c, tmp_path / "vault" / "07_Command_Centre" / "Outputs"
     outputs._JOBS.clear()
 
 
@@ -148,8 +148,8 @@ def test_draft_writes_a_live_note_in_the_vault(client, monkeypatch):
     assert start["type"] == "doc_start" and start["kind"] == "brief"
     oid = start["id"]
     assert oid.endswith("Content brief from the latest sector intel")
-    assert start["path"] == f"13_Command Centre/Outputs/{oid}.md"
-    assert start["obsidian_uri"].startswith("obsidian://open?vault=vault&file=13_Command%20Centre")
+    assert start["path"] == f"07_Command_Centre/Outputs/{oid}.md"
+    assert start["obsidian_uri"].startswith("obsidian://open?vault=vault&file=07_Command_Centre")
 
     events = _read_stream(c, oid)
     assert events[0]["type"] == "doc_start"

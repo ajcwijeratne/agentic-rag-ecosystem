@@ -4,8 +4,8 @@ data.work-local: work email, Teams and work calendar content goes to local
 models only. Aaron, 13 Dec 2026: when a request holds such content, switch to
 the local model rather than refuse.
 
-data.vault-work-notes: work notes already in the vault (04_Daily,
-10_Meetings) may reach cloud models (Aaron, 23 Nov 2026); each such call is
+data.vault-work-notes: work notes already in the vault (01_Cadence/Daily,
+03_Meetings) may reach cloud models (Aaron, 23 Nov 2026); each such call is
 logged.
 
 Also data.local-only-mode: until 13 Dec 2026 a forced model key reached a
@@ -20,10 +20,10 @@ import pytest
 
 from orchestrator import guard
 
-DAILY = {"file": "04_Daily/2026/12-December/2026-12-12.md", "collection": "obsidian_vault",
+DAILY = {"file": "01_Cadence/Daily/2026/12-December/2026-12-12.md", "collection": "obsidian_vault",
          "source_agent": "local_data", "text": "Met the Dean about the OLA roster."}
-MEETING = {"file": "10_Meetings/2026-12-10 Portfolio.md", "collection": "obsidian_vault"}
-PERSONAL = {"file": "05_Projects/House build.md", "collection": "obsidian_vault"}
+MEETING = {"file": "03_Meetings/2026-12-10 Portfolio.md", "collection": "obsidian_vault"}
+PERSONAL = {"file": "02_Projects/House build.md", "collection": "obsidian_vault"}
 DRIVE = {"file": "drive/WijerCo/Pricing.md", "collection": "obsidian_vault"}
 KNOWLEDGE = {"file": "wijerco-services.md", "collection": "wijerco_knowledge"}
 WEB = {"file": "https://example.com/teqsa", "source_agent": "search"}
@@ -38,7 +38,7 @@ OUTLOOK = {"text": "Re: unit allocations", "data_class": "work", "origin": "outl
     (KNOWLEDGE, ("wijerco", "wijerco_knowledge")),
     (WEB, ("public", "web")),
     (OUTLOOK, ("work", "outlook")),
-    ({"file": "04_Daily\\2026\\note.md", "collection": "obsidian_vault"}, ("work", "vault")),
+    ({"file": "01_Cadence\\Daily\\2026\\note.md", "collection": "obsidian_vault"}, ("work", "vault")),
 ])
 def test_classify(chunk, expected):
     assert guard.classify(chunk) == expected

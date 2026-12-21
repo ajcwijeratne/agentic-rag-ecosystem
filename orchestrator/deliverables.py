@@ -1,7 +1,7 @@
 """Deliverables: documents drafted, rendered, reviewed and approved from the
 Command Centre.
 
-A deliverable is a note in `<vault>/13_Command Centre/Deliverables/`. Its
+A deliverable is a note in `<vault>/07_Command_Centre/Deliverables/`. Its
 frontmatter is the record the library lists; its body is the document itself,
 the single source of truth. Files are rendered from the body into
 `Deliverables/_files/<id>/<id>-v<N>.<ext>` and are never edited by hand or

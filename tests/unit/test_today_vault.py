@@ -22,7 +22,7 @@ def _d(n: int) -> str:
 @pytest.fixture
 def vault(tmp_path, monkeypatch):
     root = tmp_path / "vault"
-    daily = root / "04_Daily" / "2026" / "11-November"
+    daily = root / "01_Cadence" / "Daily" / "2026" / "11-November"
     daily.mkdir(parents=True)
     (daily / f"{_d(0)}-Friday.md").write_text(
         "---\ntags: [daily]\n---\n"
@@ -41,7 +41,7 @@ def vault(tmp_path, monkeypatch):
         f"- [ ] Yesterday's follow-up 📅 {_d(-1)}\n"
         "- [ ] Undated item in yesterday's note\n",
         encoding="utf-8")
-    wispr = root / "10_Meetings" / "Wispr"
+    wispr = root / "03_Meetings" / "Wispr"
     wispr.mkdir(parents=True)
     (wispr / "Team WIP.md").write_text(
         f"- [ ] Send the summary #wispr/mine ⏳ {_d(-2)}\n"
@@ -50,7 +50,7 @@ def vault(tmp_path, monkeypatch):
         f"- [ ] Today's meeting action #wispr/mine ⏳ {_d(0)}\n"
         f"- [ ] Not mine, old #wispr/backlog ⏳ {_d(-5)}\n",
         encoding="utf-8")
-    proj = root / "05_Projects"
+    proj = root / "02_Projects"
     proj.mkdir()
     (proj / "Proposal.md").write_text(
         f"- [ ] Draft section 2 ⏫ 📅 {_d(3)}\n"

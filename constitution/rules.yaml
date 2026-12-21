@@ -254,8 +254,8 @@ rules:
   - id: data.vault-work-notes
     article: data
     text: >-
-      Work notes already in the vault (Daily Planner summaries in 04_Daily,
-      Wispr meeting notes in 10_Meetings) stay indexed and may reach cloud
+      Work notes already in the vault (Daily Planner summaries in 01_Cadence/Daily,
+      Wispr meeting notes in 03_Meetings) stay indexed and may reach cloud
       models. Each request that sends them to a cloud model is logged.
     source: Aaron, 23 Nov 2026
     decided: 2026-11-23

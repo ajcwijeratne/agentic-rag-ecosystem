@@ -24,7 +24,7 @@ def _d(n: int) -> str:
 @pytest.fixture
 def vault(tmp_path, monkeypatch):
     root = tmp_path / "vault"
-    daily = root / "04_Daily" / "2026" / "12-December"
+    daily = root / "01_Cadence" / "Daily" / "2026" / "12-December"
     daily.mkdir(parents=True)
     (daily / f"{_d(0)}-Monday.md").write_text(
         f"# {_d(0)}-Monday\n\n"
@@ -33,13 +33,13 @@ def vault(tmp_path, monkeypatch):
         "- [ ] Pick up dry cleaning #nooutput\n"
         "- [x] Already done\n",
         encoding="utf-8")
-    wispr = root / "10_Meetings" / "Wispr"
+    wispr = root / "03_Meetings" / "Wispr"
     wispr.mkdir(parents=True)
     (wispr / "WIP.md").write_text(
         f"- [ ] Check who owns the budget #wispr/check ⏳ {_d(-1)}\n"
         f"- [ ] Send the moderation summary #wispr/mine ⏳ {_d(-2)}\n",
         encoding="utf-8")
-    proj = root / "05_Projects"
+    proj = root / "02_Projects"
     proj.mkdir()
     (proj / "Old.md").write_text(f"- [ ] Old overdue task 📅 {_d(-10)}\n", encoding="utf-8")
     monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(root))
@@ -116,7 +116,7 @@ def test_each_task_gets_one_md_output_in_outputs(vault, monkeypatch):
     assert len(drafted) == 3 and all(r["status"] == "draft" for r in drafted)
     assert results[-1] == {"action": "task_outputs_ready", "titles": [r["output"][11:] for r in drafted]}
 
-    folder = vault / "13_Command Centre" / "Outputs"
+    folder = vault / "07_Command_Centre" / "Outputs"
     files = sorted(p.name for p in folder.glob("*.md"))
     assert len(files) == 3 and all(f.startswith(_d(0)) or f[:4].isdigit() for f in files)
     email = next(folder.glob("*Email Kari*.md")).read_text(encoding="utf-8")
@@ -127,7 +127,7 @@ def test_each_task_gets_one_md_output_in_outputs(vault, monkeypatch):
     prompt = next(s for s in seen if "Swinburne" in s)
     assert "## First steps" in prompt and "nothing is sent" in prompt
     # Aaron's task lines are read, never edited.
-    note = (vault / "04_Daily" / "2026" / "12-December" / f"{_d(0)}-Monday.md").read_text(encoding="utf-8")
+    note = (vault / "01_Cadence" / "Daily" / "2026" / "12-December" / f"{_d(0)}-Monday.md").read_text(encoding="utf-8")
     assert "- [ ] Email Kari about the pilot timeline" in note
 
     # Nothing is drafted twice, today or tomorrow.
@@ -182,7 +182,7 @@ def api(vault, monkeypatch):
 
 KEY = {"x-api-key": "test-key"}
 PLANNER = {"text": "Prepare for the Swinburne catch-up", "source": "planner",
-           "path": f"04_Daily/2026/12-December/{_d(0)}-Monday.md", "src": f"{_d(0)}-Monday"}
+           "path": f"01_Cadence/Daily/2026/12-December/{_d(0)}-Monday.md", "src": f"{_d(0)}-Monday"}
 
 
 def _wait_done(c, oid):

@@ -30,8 +30,8 @@ def _vault() -> Path:
 
 
 def _pipeline(vault: Path) -> Path:
-    raw = os.getenv("WRITING_PIPELINE_PATH", "09_Writing Pipline").strip()
-    pipeline = (vault / (raw or "09_Writing Pipline")).resolve()
+    raw = os.getenv("WRITING_PIPELINE_PATH", "04_Content").strip()
+    pipeline = (vault / (raw or "04_Content")).resolve()
     try:
         pipeline.relative_to(vault)
     except ValueError as exc:

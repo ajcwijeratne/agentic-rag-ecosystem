@@ -334,7 +334,7 @@ def test_rejection_then_approval_finalises(tmp_path, monkeypatch):
     assert [v["version"] for v in detail["versions"]] == [2, 1]
 
     from docx import Document
-    vault = tmp_path / "vault" / "13_Command Centre" / "Deliverables" / "_files" / did
+    vault = tmp_path / "vault" / "07_Command_Centre" / "Deliverables" / "_files" / did
     header = " ".join(p.text for p in Document(str(vault / f"{did}-v2.docx")).sections[0].header.paragraphs)
     assert "CONFIDENTIAL" in header
 
@@ -345,7 +345,7 @@ def test_rejection_then_approval_finalises(tmp_path, monkeypatch):
 def test_rerender_after_note_edit_keeps_v1(tmp_path, monkeypatch):
     client, main, production, deliverables = _client(tmp_path, monkeypatch)
     did = _create(client, deliverables, monkeypatch, [])
-    note = tmp_path / "vault" / "13_Command Centre" / "Deliverables" / f"{did}.md"
+    note = tmp_path / "vault" / "07_Command_Centre" / "Deliverables" / f"{did}.md"
     note.write_text(note.read_text(encoding="utf-8").replace("Online cohorts differ", "EDITED-IN-OBSIDIAN Online cohorts differ", 1),
                     encoding="utf-8")
     rendered = client.post(f"/deliverables/{did}/render", headers=ADMIN)
@@ -397,7 +397,7 @@ def test_deck_is_built_from_a_document(tmp_path, monkeypatch):
     detail = client.get(f"/deliverables/{did}", headers=READ).json()
     assert detail["production"]["state"] == "review"
     assert "pptx" in detail["versions"][0]
-    path = tmp_path / "vault" / "13_Command Centre" / "Deliverables" / "_files" / did / f"{did}-v1.pptx"
+    path = tmp_path / "vault" / "07_Command_Centre" / "Deliverables" / "_files" / did / f"{did}-v1.pptx"
     prs = pptx.Presentation(str(path))
     assert len(prs.slides) == 9
     assert all(s.notes_slide.notes_text_frame.text.strip() for s in prs.slides)
@@ -468,7 +468,7 @@ def test_handoff_updates_the_existing_document_note(tmp_path, monkeypatch):
     out = client.post(f"/production/{pid}/handoff", headers=ADMIN, json={"actor": "Aaron", "note": "Sent Monday"})
     assert out.status_code == 200, out.text
     assert out.json()["deliverable"]["updated"] is True
-    notes = list((tmp_path / "vault" / "13_Command Centre" / "Deliverables").glob("*.md"))
+    notes = list((tmp_path / "vault" / "07_Command_Centre" / "Deliverables").glob("*.md"))
     assert len(notes) == 1
 
 

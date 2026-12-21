@@ -18,15 +18,15 @@ from .vault import CC_FOLDER, SEED_PRODUCTIVITY, _dash, _parse_frontmatter
 
 router = APIRouter(tags=["dashboard"])
 
-DAILY_FOLDER = "04_Daily"
-OKR_FOLDER = "02_OKRs"
-PROJECTS_FOLDER = "05_Projects"
-WEEKLY_FOLDER = "03_Weekly"
-THINKING_FOLDER = "07_Thinking"
+DAILY_FOLDER = "01_Cadence/Daily"
+OKR_FOLDER = "01_Cadence/Yearly"
+PROJECTS_FOLDER = "02_Projects"
+WEEKLY_FOLDER = "01_Cadence/Weekly"
+THINKING_FOLDER = "05_Knowledge"
 
 PROD_EXCLUDE_DIRS = {
     "00_System",
-    "13_Command Centre",
+    "07_Command_Centre",
     "Graphs & Visualisations",
     ".obsidian",
     ".trash",
@@ -696,7 +696,7 @@ def _sched_minutes(timestr: str) -> int | None:
 
 
 def _latest_daily_note(on_or_before: date) -> tuple[date, Path] | None:
-    """The most recent dated note in 04_Daily on or before the given day."""
+    """The most recent dated note in 01_Cadence/Daily on or before the given day."""
     root = _dash()._vault_root()
     if not root:
         return None
@@ -853,7 +853,7 @@ def _today_vault(today: date | None = None) -> dict[str, Any]:
             plabel, prank = _task_priority(raw)
             origin = (
                 "meeting"
-                if meeting or relpath.startswith("10_Meetings/")
+                if meeting or relpath.startswith("03_Meetings/")
                 else "daily"
                 if relpath.startswith(DAILY_FOLDER + "/")
                 else "vault"
@@ -1149,7 +1149,7 @@ def _okr_domains() -> list[dict[str, Any]] | None:
     if not d.is_dir():
         return None
     out = []
-    for p in sorted(d.glob("0*_*.md")):
+    for p in sorted(d.rglob("0*_*.md")):
         try:
             text = p.read_text(encoding="utf-8")
         except Exception:
@@ -1185,8 +1185,8 @@ def _projects() -> list[dict[str, Any]] | None:
             continue
         fm = _parse_frontmatter(text)
         total, done = _count_tasks(text)
-        status = fm.get("Status", "") or ""
-        nxt = fm.get("next-step", "") or fm.get("current_focus", "") or ""
+        status = fm.get("status") or fm.get("Status", "") or ""
+        nxt = fm.get("next_action") or fm.get("next-step", "") or fm.get("current_focus", "") or ""
         if isinstance(nxt, str) and nxt.startswith("{{"):
             nxt = ""
         out.append({
@@ -1206,7 +1206,7 @@ def _weekly() -> dict[str, Any] | None:
     d = root / WEEKLY_FOLDER
     if not d.is_dir():
         return None
-    files = [f for f in d.glob("*.md") if not f.stem.lower().startswith("untitled")]
+    files = [f for f in d.rglob("*.md") if not f.stem.lower().startswith("untitled")]
     if not files:
         return None
     latest = max(files, key=lambda f: f.stat().st_mtime)

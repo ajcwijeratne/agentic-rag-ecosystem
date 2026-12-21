@@ -72,7 +72,7 @@ def test_save_writes_json_and_the_vault_note(report):
     weekly_report, vault = report
     r = weekly_report.build(datetime(2026, 11, 29, 18, 0))
     where = weekly_report.save(r)
-    assert where["note"] == "13_Command Centre/Weekly Reports/Weekly report 2026-W48.md"
+    assert where["note"] == "07_Command_Centre/Weekly Reports/Weekly report 2026-W48.md"
     note = (vault / where["note"]).read_text(encoding="utf-8")
     assert note.startswith("---\nweek: 2026-W48") and "- Build brief for A" in note
     assert weekly_report.latest()["week"] == "2026-W48"

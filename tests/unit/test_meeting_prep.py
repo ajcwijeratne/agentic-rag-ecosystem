@@ -18,7 +18,7 @@ from orchestrator import outputs, records, task_outputs
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     root = tmp_path / "vault"
-    notes = root / "10_Meetings" / "Wispr"
+    notes = root / "03_Meetings" / "Wispr"
     notes.mkdir(parents=True)
     (notes / "2026-12-13 Learning Design Leads sync.md").write_text(
         "# Learning Design Leads sync\n\nKari to send the moderation dates. Agreed to pilot the new rubric in T1.\n",
