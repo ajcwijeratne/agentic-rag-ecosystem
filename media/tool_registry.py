@@ -15,6 +15,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Generator
 
+from common.db import ensure_schema, open_db
+
 _DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
 
 CAPABILITIES = (
@@ -212,13 +214,7 @@ def _now_path() -> Path:
     return Path(os.getenv("MEDIA_DB_PATH", str(_DB_PATH)))
 
 
-@contextmanager
-def _db() -> Generator[sqlite3.Connection, None, None]:
-    db_path = _now_path()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS media_tools (
             name            TEXT PRIMARY KEY,
@@ -233,12 +229,14 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
             notes           TEXT
         )
     """)
-    conn.commit()
-    try:
+
+
+@contextmanager
+def _db() -> Generator[sqlite3.Connection, None, None]:
+    db_path = _now_path()
+    with open_db(db_path) as conn:
+        ensure_schema(conn, db_path, "media.tool_registry", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def bootstrap_defaults() -> None:

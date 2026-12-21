@@ -10,6 +10,7 @@ so a join across the three needs no cross-database work.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -18,6 +19,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator
+
+from common.db import ensure_schema, open_db
+
+logger = logging.getLogger(__name__)
 
 _DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
 
@@ -50,12 +55,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-@contextmanager
-def _db() -> Generator[sqlite3.Connection, None, None]:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS outcomes (
@@ -82,12 +82,13 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS ix_outcomes_production ON outcomes(production_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_outcomes_channel ON outcomes(channel)")
-    conn.commit()
-    try:
+
+
+@contextmanager
+def _db() -> Generator[sqlite3.Connection, None, None]:
+    with open_db(_DB_PATH) as conn:
+        ensure_schema(conn, _DB_PATH, "orchestrator.outcomes", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def _row(row: sqlite3.Row | None) -> dict | None:
@@ -96,7 +97,8 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     item = dict(row)
     try:
         item["extra"] = json.loads(item.get("extra") or "{}")
-    except Exception:
+    except Exception as exc:
+        logger.debug("Failed to parse outcome extra JSON: %s", exc)
         item["extra"] = {}
     item["engagement"] = engagement_score(item)
     return item
@@ -320,8 +322,8 @@ def _label(production_id: str) -> tuple[str, str]:
         prod = production_store.get_production(production_id)
         if prod:
             return prod.get("title") or production_id, prod.get("format") or ""
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Outcome label lookup failed for production %s: %s", production_id, exc)
     return production_id, ""
 
 

@@ -25,6 +25,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Generator
 
+from common.db import ensure_schema, open_db
+
 _DB_PATH    = Path(os.getenv("HARNESS_DB_PATH", "data/harness.db"))
 WIJERCO_PATH = Path(os.getenv("WIJERCO_PATH", r"C:\Users\ajwij\Claude Cowork\WijerCo"))
 _BACKUP_DIR = Path(os.getenv("HARNESS_BACKUP_DIR", "data/harness_backups"))
@@ -32,11 +34,7 @@ _BACKUP_DIR = Path(os.getenv("HARNESS_BACKUP_DIR", "data/harness_backups"))
 _LEARNED_HEADER = "## Learned rules (Self-Harness)"
 
 
-@contextmanager
-def _db() -> Generator[sqlite3.Connection, None, None]:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS proposals (
             id              TEXT PRIMARY KEY,
@@ -60,12 +58,13 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
             summary     TEXT
         )
     """)
-    conn.commit()
-    try:
+
+
+@contextmanager
+def _db() -> Generator[sqlite3.Connection, None, None]:
+    with open_db(_DB_PATH) as conn:
+        ensure_schema(conn, _DB_PATH, "harness.store", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 @dataclass

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -13,7 +14,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator
 
+from common.db import ensure_schema, open_db
 from .doc_types import DOC_FORMATS, DOC_TYPES
+
+logger = logging.getLogger(__name__)
 
 STATES = (
     "idea",
@@ -110,12 +114,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-@contextmanager
-def _db() -> Generator[sqlite3.Connection, None, None]:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False, timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS productions (
             production_id TEXT PRIMARY KEY,
@@ -161,12 +160,13 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
             until         REAL NOT NULL
         )
     """)
-    conn.commit()
-    try:
+
+
+@contextmanager
+def _db() -> Generator[sqlite3.Connection, None, None]:
+    with open_db(_DB_PATH) as conn:
+        ensure_schema(conn, _DB_PATH, "orchestrator.production", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def _loads(value: str | None, default: Any) -> Any:
@@ -253,7 +253,8 @@ def _intelligence(prod: dict[str, Any]) -> dict[str, Any]:
         from . import governance
 
         pending_gates = governance.pending_gates(prod, next_state)
-    except Exception:
+    except Exception as exc:
+        logger.debug("governance.pending_gates check failed for %s: %s", prod.get("production_id"), exc)
         pending_gates = []
     slices = ("brief", "research", "script", "edit_plan", "review") if is_doc else (
         "brief", "research", "script", "asset_plan", "edit_plan", "review")
@@ -574,8 +575,8 @@ async def _ping_blocked(production_id: str, gate: str) -> None:
                 },
                 timeout=5.0,
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Blocked production notification failed for %s: %s", production_id, exc)
 
 
 _LOCK_TTL_SEC = float(os.getenv("PRODUCTION_LOCK_TTL", "1800"))
@@ -602,8 +603,8 @@ def _release_lock(production_id: str, holder: str) -> None:
     try:
         with _db() as conn:
             conn.execute("DELETE FROM production_locks WHERE production_id=? AND holder=?", (production_id, holder))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to release production lock for %s: %s", production_id, exc)
 
 
 async def advance(production_id: str, actor: str = "operator") -> dict:

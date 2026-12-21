@@ -32,6 +32,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator
 
+from common.db import ensure_schema, open_db
+
 _DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
 
 # Allowed enum values. Writes that fall outside these raise ValueError, so a
@@ -47,13 +49,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-@contextmanager
-def _db() -> Generator[sqlite3.Connection, None, None]:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS assets (
             asset_id      TEXT PRIMARY KEY,
@@ -138,12 +134,13 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_tx_asset       ON transcripts(asset_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_col_project    ON asset_collections(project)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_col_assets_col ON collection_assets(collection_id)")
-    conn.commit()
-    try:
+
+
+@contextmanager
+def _db() -> Generator[sqlite3.Connection, None, None]:
+    with open_db(_DB_PATH) as conn:
+        ensure_schema(conn, _DB_PATH, "media.registry", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 # --------------------------------------------------------------------------- #

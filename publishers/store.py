@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import uuid
@@ -10,6 +11,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator
+
+from common.db import ensure_schema, open_db
+
+logger = logging.getLogger(__name__)
 
 CHANNELS = ("youtube", "linkedin")
 STATUSES = ("pending", "publishing", "handoff_ready", "published", "failed")
@@ -21,12 +26,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-@contextmanager
-def _db() -> Generator[sqlite3.Connection, None, None]:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS publications (
@@ -48,12 +48,13 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS ix_publications_production ON publications(production_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_publications_status ON publications(status)")
-    conn.commit()
-    try:
+
+
+@contextmanager
+def _db() -> Generator[sqlite3.Connection, None, None]:
+    with open_db(_DB_PATH) as conn:
+        ensure_schema(conn, _DB_PATH, "publishers.store", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def _row(row: sqlite3.Row | None) -> dict | None:
@@ -62,7 +63,8 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     item = dict(row)
     try:
         item["meta"] = json.loads(item.get("meta") or "{}")
-    except Exception:
+    except Exception as exc:
+        logger.debug("Failed to parse publication meta JSON: %s", exc)
         item["meta"] = {}
     return item
 

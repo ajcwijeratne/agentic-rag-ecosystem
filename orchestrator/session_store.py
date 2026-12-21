@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator
 
+from common.db import ensure_schema, open_db
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Config
 # ─────────────────────────────────────────────────────────────────────────────
@@ -40,9 +42,6 @@ _TTL_HOURS = float(os.getenv("SESSION_TTL_HOURS", "24"))
 
 def _init_db(conn: sqlite3.Connection) -> None:
     conn.executescript("""
-        PRAGMA journal_mode=WAL;
-        PRAGMA foreign_keys=ON;
-
         CREATE TABLE IF NOT EXISTS sessions (
             id         TEXT PRIMARY KEY,
             title      TEXT NOT NULL DEFAULT 'New conversation',
@@ -63,20 +62,13 @@ def _init_db(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, ts);
         CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
     """)
-    conn.commit()
 
 
 @contextmanager
 def _db() -> Generator[sqlite3.Connection, None, None]:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    _init_db(conn)
-    try:
+    with open_db(_DB_PATH) as conn:
+        ensure_schema(conn, _DB_PATH, "orchestrator.session_store", _init_db)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
