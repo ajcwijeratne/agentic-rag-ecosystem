@@ -12,6 +12,13 @@ from .prompts import _facade
 
 logger = logging.getLogger(__name__)
 
+# "Tell me about Person A": answered from the person or project card, with no model.
+_CARD_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay)\s+)?(?:apex[,:]?\s+)?(?:tell me about|what do i know about|brief me on|"
+    r"who is|what(?:'s| is) the latest on)\s+(?P<who>.+?)\s*[?.!]*\s*$",
+    re.IGNORECASE,
+)
+
 SPOKEN_CORRECTION = "Just to be clear, I haven't done that. It's a draft for you to act on."
 
 
@@ -53,6 +60,20 @@ async def memory_command(query: str, session_id: str) -> dict | None:
             "cost_usd": 0.0,
             "ui": {"pending": cmd.target, "kind": cmd.kind},
         }
+    m = _CARD_RE.match(text)
+    if m:
+        # A name nobody has a card for falls through to the normal answer.
+        from .. import cards
+
+        found = await asyncio.to_thread(cards.card, m.group("who"))
+        if found is not None:
+            return {
+                "answer": cards.to_speech(found),
+                "route": "memory",
+                "model": "",
+                "cost_usd": 0.0,
+                "memory": {"card": found["kind"], "name": found["name"]},
+            }
     return None
 
 

@@ -195,6 +195,7 @@ def _n8n_tz():
 _DAEMON_JOBS = [
     ("Knowledge base reindex", "reindexed_date", "kb_reindex", "kb_reindex_error"),
     ("Constitution vault mirror", "constitution_mirrored_date", "constitution_mirrored", "constitution_mirror_error"),
+    ("Person and project cards", "cards_written_date", "cards_written", "cards_error"),
     ("Google sync", "google_sync_at", "google_sync", "google_sync_error"),
     ("Morning due push", "due_push_date", "due_push", "due_push_error"),
     ("Weekly report", "weekly_report_week", "weekly_report", "weekly_report_error"),
@@ -252,6 +253,7 @@ def _daemon_job_timing(key: str, state: dict, now: datetime) -> tuple[str, datet
     daily_slots = {
         "reindexed_date": (d.KB_REINDEX_HOUR, 0),
         "constitution_mirrored_date": (0, 0),
+        "cards_written_date": (0, 0),
         "due_push_date": (d.PUSH_DUE_HOUR, 0),
         "consolidated_date": (d.CONSOLIDATION_HOUR, 0),
         "measured_date": (d.MEASURE_HOUR, 0),
@@ -273,10 +275,11 @@ def _daemon_job_timing(key: str, state: dict, now: datetime) -> tuple[str, datet
         else:
             nxt = due_today if now < due_today else now
         expected = today if now >= due_today else (now.date() - timedelta(days=1)).isoformat()
-        when_lbl = "Daily" if key == "constitution_mirrored_date" else f"Daily \u00b7 {fmt_clock(slot_time)}"
+        when_lbl = "Daily" if key in ("constitution_mirrored_date", "cards_written_date") else f"Daily \u00b7 {fmt_clock(slot_time)}"
         opt_keys = (
             "reindexed_date",
             "constitution_mirrored_date",
+            "cards_written_date",
             "due_push_date",
             "last_dreamstate_date",
             "last_dreamstate_push_date",
