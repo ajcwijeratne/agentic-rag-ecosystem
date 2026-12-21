@@ -23,7 +23,7 @@ services:
   # API: http://localhost:6333
   # ---------------------------------------------------------------------------
   qdrant:
-    image: ${QDRANT_IMAGE:-qdrant/qdrant:v1.12.5}
+    image: ${QDRANT_IMAGE:-qdrant/qdrant:latest}
     container_name: qdrant
     restart: unless-stopped
     ports:
@@ -57,7 +57,7 @@ services:
   #   docker exec ollama ollama pull nomic-embed-text
   # ---------------------------------------------------------------------------
   ollama:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.4}
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
     container_name: ollama
     restart: unless-stopped
     ports:
@@ -88,7 +88,7 @@ services:
   # UI: http://localhost:5678
   # ---------------------------------------------------------------------------
   n8n:
-    image: ${N8N_IMAGE:-n8nio/n8n:1.72.1}
+    image: ${N8N_IMAGE:-n8nio/n8n:latest}
     container_name: n8n
     restart: unless-stopped
     ports:
@@ -129,7 +129,7 @@ services:
   # UI: http://localhost:8080
   # ---------------------------------------------------------------------------
   searxng:
-    image: ${SEARXNG_IMAGE:-searxng/searxng:2024.12.16-56ff5ae40}
+    image: ${SEARXNG_IMAGE:-searxng/searxng:latest}
     container_name: searxng
     restart: unless-stopped
     ports:
