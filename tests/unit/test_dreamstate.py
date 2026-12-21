@@ -145,7 +145,7 @@ def test_run_dreamstate_end_to_end_persists_json_history_vault_and_ledger(dreams
     assert guard.check_claims(run["summary"]) == []
 
     # Vault Markdown brief check
-    expected_rel = "13_Command Centre/Dreamstate/2026-12-21-dreamstate.md"
+    expected_rel = "07_Command_Centre/Dreamstate/2026-12-21-dreamstate.md"
     assert run["note_path"] == expected_rel
     note_file = vault_dir / expected_rel
     assert note_file.is_file()

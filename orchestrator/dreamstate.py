@@ -42,7 +42,7 @@ DATA_DIR = Path(os.getenv("DREAMSTATE_DATA_DIR", str(_DEFAULT_DATA_DIR)))
 
 LATEST_FILENAME = "dreamstate_latest.json"
 HISTORY_FILENAME = "dreamstate_history.jsonl"
-VAULT_SUBDIR = "13_Command Centre/Dreamstate"
+VAULT_SUBDIR = "07_Command_Centre/Dreamstate"
 DEFAULT_TZ = "Australia/Melbourne"
 
 router = APIRouter(tags=["dreamstate"])
@@ -420,7 +420,7 @@ def render_markdown_brief(
     approval_items: list[dict[str, Any]] | None = None,
     proposal_items: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Render the Obsidian Markdown brief for 13_Command Centre/Dreamstate/."""
+    """Render the Obsidian Markdown brief for 07_Command_Centre/Dreamstate/."""
     due_today_items = due_today_items or []
     overdue_items = overdue_items or []
     upcoming_items = upcoming_items or []
