@@ -55,10 +55,11 @@ export function AuthModal() {
       aria-labelledby="cc-auth-title"
     >
       <div className="auth-modal" onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div className="modal-head">
           <h2 id="cc-auth-title">Operator &amp; Admin Access</h2>
           <button
-            className="icon-btn"
+            type="button"
+            className="icon-btn modal-close"
             onClick={closeAuth}
             aria-label="Close authentication modal"
           >

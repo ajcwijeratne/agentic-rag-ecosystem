@@ -241,31 +241,16 @@ export function CostModal({ onClose }) {
   return (
     <div className="modal-bg" onClick={onClose} role="dialog" aria-modal="true" aria-label="Session Cost">
       <div
+        className="cost-modal"
         onClick={(e) => e.stopPropagation()}
-        style={{
-          background: "var(--bg2)",
-          borderRadius: 16,
-          border: "1px solid var(--border)",
-          width: 600,
-          maxWidth: "100%",
-          maxHeight: "80vh",
-          overflow: "auto",
-          padding: 24,
-          boxShadow: "var(--shadow-lg)",
-        }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 20 }}>
+        <div className="modal-head" style={{ marginBottom: 16 }}>
           <h2 style={{ fontSize: 18, fontWeight: 700 }}>💰 Session Cost</h2>
           <button
+            type="button"
+            className="icon-btn modal-close"
             onClick={onClose}
             aria-label="Close cost modal"
-            style={{
-              background: "none",
-              border: "none",
-              color: "var(--muted)",
-              fontSize: 20,
-              cursor: "pointer",
-            }}
           >
             ✕
           </button>

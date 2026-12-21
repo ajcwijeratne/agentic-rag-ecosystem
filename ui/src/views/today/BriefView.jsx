@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { API } from "../../api.js";
 import { Stamp, TodayCard } from "../../components/Shared.jsx";
+import { DreamstateCard } from "./DreamstateCard.jsx";
 
 export function WeeklyReportCard() {
   const [r, setR] = useState(null);
@@ -114,12 +115,12 @@ export function WeeklyReportCard() {
   );
 }
 
-export function BriefView() {
+export function BriefView({ setView }) {
   const [brief, setBrief] = useState(null);
   const [at, setAt] = useState(0);
   const load = useCallback(() => {
     window
-      .fetch(`${API}/operating/daily-brief`)
+      .fetch(`${API}/operating/daily-brief`, { skipAuthPrompt: true })
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((b) => {
         setBrief(b);
@@ -134,43 +135,46 @@ export function BriefView() {
     load();
   }, [load]);
   return (
-    <div style={{ flex: 1, overflow: "auto", padding: "20px 24px" }}>
-      <WeeklyReportCard />
-      <div className="card">
-        <div className="sec-h">
-          <span className="t">Daily brief</span>
-          <Stamp at={at} />
-        </div>
-        <div style={{ fontSize: 15, fontWeight: 600, color: "var(--ink)", lineHeight: 1.45 }}>
-          {brief === null
-            ? "Loading…"
-            : brief === false
-              ? "Could not load the brief."
-              : brief.summary || "No brief yet."}
-        </div>
-        {brief && (brief.priorities || []).length > 0 && (
-          <div style={{ marginTop: 14 }}>
-            <div
-              className="mini"
-              style={{
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: ".06em",
-                marginBottom: 4,
-              }}
-            >
-              Priorities
-            </div>
-            {brief.priorities.slice(0, 8).map((p, i) => (
-              <div key={i} className="kv">
-                <span>{p.title || p.name || String(p)}</span>
-                <span className="mini">{p.status || ""}</span>
-              </div>
-            ))}
+    <div className="brief-view">
+      <div className="view-inner">
+        <DreamstateCard setView={setView} onUpdated={load} />
+        <WeeklyReportCard />
+        <div className="card">
+          <div className="sec-h">
+            <span className="t">Daily brief</span>
+            <Stamp at={at} />
           </div>
-        )}
+          <div style={{ fontSize: 15, fontWeight: 600, color: "var(--ink)", lineHeight: 1.45 }}>
+            {brief === null
+              ? "Loading…"
+              : brief === false
+                ? "Could not load the brief."
+                : brief.summary || "No brief yet."}
+          </div>
+          {brief && (brief.priorities || []).length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <div
+                className="mini"
+                style={{
+                  fontWeight: 600,
+                  textTransform: "uppercase",
+                  letterSpacing: ".06em",
+                  marginBottom: 4,
+                }}
+              >
+                Priorities
+              </div>
+              {brief.priorities.slice(0, 8).map((p, i) => (
+                <div key={i} className="kv">
+                  <span>{p.title || p.name || String(p)}</span>
+                  <span className="mini">{p.status || ""}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {brief && <TodayCard today={brief.today} onChange={load} />}
       </div>
-      {brief && <TodayCard today={brief.today} onChange={load} />}
     </div>
   );
 }

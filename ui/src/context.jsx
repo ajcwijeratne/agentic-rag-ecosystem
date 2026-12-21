@@ -1,5 +1,14 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { API, clearApiKey, fetchJson, getApiKey, onAuthEvent, setApiKey } from "./api.js";
+import {
+  eventBus,
+  EventBusCtx,
+  subscribe,
+  useEventBus,
+  useEventSubscription,
+} from "./events.js";
+
+export { EventBusCtx, subscribe, useEventBus, useEventSubscription };
 
 // Advanced mode switch (model, routing, sources, cost and trace detail).
 export const AdvancedCtx = createContext(false);
@@ -30,10 +39,19 @@ export const useAuth = () => useContext(AuthCtx);
 export function usePolling(callback, intervalMs, { enabled = true, immediate = true } = {}) {
   const saved = useRef(callback);
   saved.current = callback;
+  const didImmediateRef = useRef(false);
 
   useEffect(() => {
-    if (!enabled) return undefined;
-    if (immediate && (typeof document === "undefined" || !document.hidden)) {
+    if (!enabled) {
+      didImmediateRef.current = false;
+      return undefined;
+    }
+    if (
+      immediate &&
+      !didImmediateRef.current &&
+      (typeof document === "undefined" || !document.hidden)
+    ) {
+      didImmediateRef.current = true;
       saved.current();
     }
     if (!intervalMs || intervalMs <= 0) return undefined;
@@ -211,11 +229,14 @@ export function useIsPhone() {
 export function AuthProvider({ children }) {
   const [role, setRole] = useState("viewer");
   const [hasKey, setHasKey] = useState(() => Boolean(getApiKey()));
+  const [identityReady, setIdentityReady] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authAlert, setAuthAlert] = useState("");
   const [statusSummary, setStatusSummary] = useState(null);
   const [localOnly, setLocalOnly] = useState(false);
   const [localModel, setLocalModel] = useState("");
+  const [busStatus, setBusStatus] = useState(() => eventBus.getStatus());
+  const [lastEventId, setLastEventId] = useState(() => eventBus.getLastEventId());
 
   const refreshIdentity = useCallback(async () => {
     try {
@@ -223,6 +244,8 @@ export function AuthProvider({ children }) {
       if (d && d.role) setRole(String(d.role));
     } catch {
       // keep existing role when offline
+    } finally {
+      setIdentityReady(true);
     }
   }, []);
 
@@ -281,9 +304,32 @@ export function AuthProvider({ children }) {
       refreshIdentity();
       refreshStatusSummary();
     },
-    45000,
+    busStatus === "live" ? 120000 : 45000,
     { enabled: true, immediate: true }
   );
+
+  useEffect(() => {
+    eventBus.setAuthState({ role, hasKey, ready: identityReady });
+  }, [role, hasKey, identityReady]);
+
+  useEffect(() => {
+    const offStatus = eventBus.onStatusChange((st, lastId) => {
+      setBusStatus(st);
+      setLastEventId(lastId || "");
+    });
+    let summaryTimer = 0;
+    const offSummary = eventBus.subscribe(["approval", "guard_action", "daemon"], () => {
+      clearTimeout(summaryTimer);
+      summaryTimer = setTimeout(() => {
+        refreshStatusSummary();
+      }, 350);
+    });
+    return () => {
+      clearTimeout(summaryTimer);
+      offStatus();
+      offSummary();
+    };
+  }, [refreshStatusSummary]);
 
   useEffect(() => {
     return onAuthEvent((ev) => {
@@ -328,6 +374,17 @@ export function AuthProvider({ children }) {
     await refreshIdentity();
   }, [refreshIdentity]);
 
+  const busValue = useMemo(
+    () => ({
+      status: busStatus,
+      isLive: busStatus === "live",
+      lastEventId,
+      subscribe,
+      reconnect: () => eventBus.reconnect(),
+    }),
+    [busStatus, lastEventId]
+  );
+
   return (
     <AuthCtx.Provider
       value={{
@@ -346,7 +403,7 @@ export function AuthProvider({ children }) {
         refreshStatusSummary,
       }}
     >
-      {children}
+      <EventBusCtx.Provider value={busValue}>{children}</EventBusCtx.Provider>
     </AuthCtx.Provider>
   );
 }

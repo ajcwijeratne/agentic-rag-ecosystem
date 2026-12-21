@@ -93,6 +93,7 @@ def test_modular_source_layout_matches_architecture():
         "build.mjs",
         "src/main.jsx",
         "src/api.js",
+        "src/events.js",
         "src/context.jsx",
         "src/styles/command_centre.css",
         "src/components/Layout.jsx",
@@ -104,6 +105,7 @@ def test_modular_source_layout_matches_architecture():
         "src/components/Orbital.jsx",
         "src/components/Shared.jsx",
         "src/views/today/OverviewView.jsx",
+        "src/views/today/DreamstateCard.jsx",
         "src/views/today/ProductivityView.jsx",
         "src/views/today/BriefView.jsx",
         "src/views/ask/ChatView.jsx",
@@ -141,7 +143,7 @@ def test_modular_source_layout_matches_architecture():
 
 def test_service_worker_precaches_bundle_guards_res_ok_and_scopes_html_fallback():
     sw_text = (UI_DIR / "sw.js").read_text(encoding="utf-8")
-    assert '"cc-shell-v14"' in sw_text
+    assert '"cc-shell-v15"' in sw_text
 
     precached = (
         "/app/command_centre.html",

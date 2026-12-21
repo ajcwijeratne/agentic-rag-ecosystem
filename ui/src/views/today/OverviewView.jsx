@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { API } from "../../api.js";
 import { ApxConsole, ApxKpis, ApxOrbital } from "../../components/Orbital.jsx";
 import { Stamp } from "../../components/Shared.jsx";
-import { useAdvanced, usePolling } from "../../context.jsx";
+import { useAdvanced, useEventBus, useEventSubscription, usePolling } from "../../context.jsx";
+import { DreamstateCard } from "./DreamstateCard.jsx";
 
 export function useToday() {
+  const { isLive } = useEventBus();
   const [d, setD] = useState({
     records: null,
     vault: null,
@@ -44,7 +46,10 @@ export function useToday() {
     });
   }, []);
 
-  usePolling(load, 60000, { enabled: true, immediate: true });
+  usePolling(load, isLive ? 120000 : 60000, { enabled: true, immediate: true });
+  useEventSubscription(["dreamstate", "approval", "guard_action"], () => {
+    load();
+  });
   return { ...d, reload: load };
 }
 
@@ -855,6 +860,7 @@ export function TodayBlocks({ t, setView }) {
           </div>
         </div>
       )}
+      <DreamstateCard setView={setView} compact onUpdated={() => t.reload()} />
       <DoTaskBox onAdded={() => t.reload()} />
       {card(
         "Schedule today",
