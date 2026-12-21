@@ -60,6 +60,8 @@ MAX_ATTEMPTS = int(os.getenv("DAEMON_MAX_ATTEMPTS", "2"))
 AGENT_MAX_TIER = int(os.getenv("DAEMON_AGENT_MAX_TIER", "2"))
 CONSOLIDATION_HOUR = int(os.getenv("CONSOLIDATION_HOUR", "2"))
 MEASURE_HOUR = int(os.getenv("MEASURE_HOUR", "3"))
+# Overnight synthesis & morning brief (Second Brain Slice 2). -1 turns it off.
+DREAMSTATE_HOUR = int(os.getenv("DREAMSTATE_HOUR", "5"))
 # Nightly knowledge-base reindex. Nothing reindexed the vault on a schedule
 # before 21 Nov 2026, so it went stale from 24 Sep. -1 turns it off.
 KB_REINDEX_HOUR = int(os.getenv("KB_REINDEX_HOUR", "1"))
@@ -890,6 +892,55 @@ async def _maybe_measure(state: dict[str, Any]) -> None:
     save_state(state)
 
 
+def _dreamstate_now() -> datetime:
+    tz_name = os.getenv("DREAMSTATE_TZ", "").strip()
+    if tz_name:
+        try:
+            from zoneinfo import ZoneInfo
+            return datetime.now(ZoneInfo(tz_name))
+        except Exception:
+            pass
+    return datetime.now()
+
+
+async def _maybe_dreamstate(state: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any] | None:
+    """Run Dreamstate overnight synthesis once per day at DREAMSTATE_HOUR.
+
+    Always runs with dry_run=False, never approves governance gates or accepts
+    Self-Harness proposals, and catches all errors so a failed synthesis never
+    crashes the daemon cycle.
+    """
+    if DREAMSTATE_HOUR < 0:
+        return None
+    current = now or _dreamstate_now()
+    today = current.strftime("%Y-%m-%d")
+    if state.get("last_dreamstate_date") == today or current.hour < DREAMSTATE_HOUR:
+        return None
+    result: dict[str, Any] | None = None
+    try:
+        from . import dreamstate
+
+        result = await dreamstate.run_dreamstate(dry_run=False)
+        _log_decision("dreamstate", {
+            "run_id": result.get("run_id"),
+            "date": result.get("date"),
+            "status": result.get("status"),
+            "memory_promoted": result.get("memory_promoted"),
+            "pending_approvals": result.get("pending_approvals"),
+            "harness_proposals": result.get("harness_proposals"),
+            "due_today": result.get("due_today"),
+            "overdue": result.get("overdue"),
+            "note_path": result.get("note_path"),
+            "warnings": result.get("warnings"),
+        })
+    except Exception as exc:
+        logger.warning("dreamstate nightly job failed: %s", exc)
+        _log_decision("dreamstate_error", {"error": str(exc)[:300]})
+    state["last_dreamstate_date"] = today
+    save_state(state)
+    return result
+
+
 async def _maybe_learn(state: dict[str, Any]) -> None:
     """Run the learning reflection once a month on LEARN_DAY."""
     now = datetime.now()
@@ -985,6 +1036,7 @@ async def main() -> None:
         await _maybe_weekly_report(state)
         await _maybe_consolidate(state)
         await _maybe_measure(state)
+        await _maybe_dreamstate(state)
         await _maybe_learn(state)
         await _maybe_weekly_initiative(state)
         await _maybe_review(state)

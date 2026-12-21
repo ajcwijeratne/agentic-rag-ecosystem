@@ -120,8 +120,8 @@ def test_parse_ts_preserves_7_digit_dotnet_fractional_seconds():
     assert dt.tzinfo == timezone.utc
 
 
-def test_all_ten_daemon_jobs_registered(daemon_files):
-    assert len(reg._DAEMON_JOBS) == 10
+def test_all_eleven_daemon_jobs_registered(daemon_files):
+    assert len(reg._DAEMON_JOBS) == 11
     now = datetime.now(timezone.utc)
     _beat(daemon_files / "heartbeat", now)
     names = {r["name"] for r in reg.daemon_rows(now)}
@@ -134,6 +134,7 @@ def test_all_ten_daemon_jobs_registered(daemon_files):
         "Weekly report",
         "Memory consolidation",
         "Outcome measure sweep",
+        "Dreamstate overnight synthesis",
         "Weekly content initiative",
         "Monthly learning reflection",
         "Monthly review",
