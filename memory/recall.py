@@ -6,7 +6,10 @@ One call that reaches every memory store and returns a single merged list.
 Stores queried, each hit tagged with its origin:
   * semantic  — entity facts in Qdrant `agent_memory` (memory/memory_store.py)
   * episodic  — summarised past conversations in Qdrant (memory/episodic.py)
-  * project   — durable project facts in SQLite (orchestrator/operating.py)
+  * project   — durable project facts in SQLite (orchestrator/operating.py);
+                knowledge only: agent claims and forgotten facts never come back
+  * records   — meetings, commitments, decisions and people from Aaron's mail
+                and calendar (orchestrator/records.py), each with its data_class
 
 Semantic and episodic recall are vector searches and need Qdrant plus the
 embedder; each store fails independently and silently, so recall degrades
@@ -83,6 +86,30 @@ async def recall(query: str, k: int = 8, project: str | None = None) -> list[dic
                     "source": m.get("source"),
                     "timestamp": m.get("created_at"),
                 })
+    except Exception:
+        pass
+
+    # Records: what Aaron owes, is owed, decided and has on. Keyword scored
+    # over a one-line description, so they merge on the same scale.
+    try:
+        from orchestrator import records
+        for kind in records.KINDS:
+            for r in records.list_records(kind=kind, limit=300):
+                if r.get("status") in ("dismissed", "cancelled"):
+                    continue
+                line = records.describe(r)
+                score = _keyword_score(query, line)
+                if score > 0.15:
+                    hits.append({
+                        "store": "records",
+                        "content": line,
+                        "entity": kind,
+                        "score": score,
+                        "source": r.get("source_item_id") or "records",
+                        "timestamp": r.get("updated_at"),
+                        "data_class": r.get("data_class"),
+                        "origin": "records",
+                    })
     except Exception:
         pass
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 from datetime import date, datetime, timedelta
 
+from common.security import audit_log, backup_file
 from .dashboard_routes import build_router
 from .dashboard_routes.content import (
     ASSISTED_ACTION_SECTIONS, CONTENT_ACTION_STAGE, ContentActionRequest, ContentAssistRequest,

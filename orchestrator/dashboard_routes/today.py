@@ -1304,7 +1304,7 @@ async def productivity_capture(body: CaptureIn) -> dict[str, Any]:
             encoding="utf-8",
         )
         _today_invalidate()
-        audit_log(
+        getattr(_dash(), "audit_log", audit_log)(
             "vault.capture.create",
             {"path": fn.relative_to(root).as_posix(), "chars": len(text)},
         )
@@ -1324,14 +1324,15 @@ async def productivity_capture(body: CaptureIn) -> dict[str, Any]:
             "preview": line,
         }
     if note.exists():
-        backup = backup_file(note)
+        _bf = getattr(_dash(), "backup_file", backup_file)
+        backup = _bf(note)
         content = note.read_text(encoding="utf-8")
         if heading in content:
             content = content.replace(heading, f"{heading}\n{line}", 1)
         else:
             content = content.rstrip() + f"\n\n{heading}\n{line}\n"
         note.write_text(content, encoding="utf-8")
-        audit_log(
+        getattr(_dash(), "audit_log", audit_log)(
             "vault.task.append",
             {"path": note.relative_to(root).as_posix(), "line": line, "backup": backup},
         )
@@ -1342,7 +1343,7 @@ async def productivity_capture(body: CaptureIn) -> dict[str, Any]:
             f"# {note.stem}\n\n{heading}\n{line}\n",
             encoding="utf-8",
         )
-        audit_log(
+        getattr(_dash(), "audit_log", audit_log)(
             "vault.task.append",
             {"path": note.relative_to(root).as_posix(), "line": line, "backup": None},
         )
@@ -1397,13 +1398,14 @@ async def task_update(body: TaskOpIn) -> dict[str, Any]:
             "after": new_raw,
             "path": target.relative_to(root).as_posix(),
         }
-    backup = backup_file(target)
+    _bf = getattr(_dash(), "backup_file", backup_file)
+    backup = _bf(target)
     try:
         target.write_text("\n".join(lines), encoding="utf-8")
     except Exception as e:
         return {"ok": False, "error": f"Write failed: {e}"}
     _today_invalidate()
-    audit_log(
+    getattr(_dash(), "audit_log", audit_log)(
         "vault.task.update",
         {
             "path": target.relative_to(root).as_posix(),

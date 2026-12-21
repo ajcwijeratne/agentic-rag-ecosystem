@@ -115,7 +115,7 @@ def test_spoken_answer_claiming_action_is_corrected(voice_env, monkeypatch):
 
     # Verify a speak fragment warning was yielded
     speak_evs = [e for e in events if e.get("type") == "speak"]
-    assert any("not actually performed" in e.get("text", "") for e in speak_evs)
+    assert any("haven't done that" in e.get("text", "").lower() for e in speak_evs)
 
     # Verify ledger recorded the correction
     ledger_events = guard.events(kind="safety")

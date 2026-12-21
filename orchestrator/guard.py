@@ -58,6 +58,8 @@ logger = logging.getLogger(__name__)
 _REPO = Path(__file__).resolve().parent.parent
 _TOOLS_PATH = _REPO / "constitution" / "tools.yaml"
 
+from .tool_risk import classify as classify_risk, review_call
+
 router = APIRouter()
 
 
@@ -209,7 +211,8 @@ def authorize(tool: str, display: str | None = None, *, unattended: bool) -> Dec
         rule = "authority.unknown-tool-needs-approval" if not placed else "authority.tiered-when-present"
         d = Decision("queue", tier, placed, rule)
     record("authority", name, d.action, rule=d.rule,
-           detail={"tool": tool, "tier": tier, "placed": placed, "unattended": unattended})
+           detail={"tool": tool, "tier": tier, "placed": placed, "unattended": unattended,
+                   "risk": classify_risk(tool).value})
     return d
 
 
@@ -232,6 +235,9 @@ def _action_row(r: sqlite3.Row | None) -> dict[str, Any] | None:
 
 def queue_tool_call(tool: str, display: str | None, args: dict[str, Any], *, tier: str,
                     reason: str = "") -> dict[str, Any]:
+    flags = review_call(tool, args)
+    if flags:
+        reason = (reason + " " if reason else "") + "Worth a look: " + "; ".join(flags) + "."
     action_id = str(uuid.uuid4())
     with _db() as conn:
         conn.execute(
@@ -523,6 +529,9 @@ def protected_path(path: str | Path, root: str | Path | None = None) -> str | No
     for prot in _PROTECTED:
         if prot in low or low.endswith(prot.rstrip("/")):
             return f"{prot} is changed only by Aaron (change.only-aaron-amends)"
+    from .workspace_safety import is_sensitive_path
+    if is_sensitive_path(p):
+        return "credentials, keys and databases are not written by an agent or a proposal"
     if root is not None:
         try:
             base = Path(root).resolve()

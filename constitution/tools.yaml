@@ -50,6 +50,13 @@ tools:
   sync_operating_plan_to_obsidian:          {tier: act, note: "Aaron's placement, 13 Dec 2026"}
   import_obsidian_project_memory:           {tier: act, note: "reads Aaron's own notes"}
 
+  # The internet: read-only. Searching and reading public pages sends no
+  # message and changes nothing. Asked for by Aaron, 20 Dec 2026 (task
+  # concierge); placing them here is his to approve with the change.
+  wake_me_later:                            {tier: approve, note: "proposed 20 Dec 2026, Aaron to confirm tier; one delayed agent task, max 3 waiting"}
+  web_search:                               {tier: act, note: "read-only; Aaron, 20 Dec 2026"}
+  fetch_page:                               {tier: act, note: "read-only, public hosts only; Aaron, 20 Dec 2026"}
+
   # n8n tools live on wijerco on 13 Dec 2026. Both route a query to an agent
   # for a drafted answer.
   call_wijerco_agent:                       {tier: act}

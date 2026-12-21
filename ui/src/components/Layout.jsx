@@ -447,6 +447,16 @@ export function Layout() {
     [docEvent]
   );
 
+  // Today's Start buttons and task popup open a task's output in the pane.
+  useEffect(() => {
+    const h = (e) => {
+      const id = e && e.detail && e.detail.id;
+      if (id) openOutput(id);
+    };
+    window.addEventListener("cc-open-output", h);
+    return () => window.removeEventListener("cc-open-output", h);
+  }, [openOutput]);
+
   const bottomRef = useRef(null);
   const abortRef = useRef(null);
   const fileRef = useRef(null);

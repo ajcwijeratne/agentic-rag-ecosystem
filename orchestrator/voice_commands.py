@@ -335,7 +335,7 @@ def match_voice_console(text: str) -> str | None:
 
 @dataclass
 class Command:
-    kind:    str            # navigate | readout | action | voice
+    kind:    str            # navigate | readout | action | voice | forget
     target:  str
     spoken:  str = ""
     events:  list = field(default_factory=list)
@@ -476,20 +476,31 @@ async def execute(cmd: Command) -> dict:
         }
 
     if cmd.kind == "forget":
-        from . import guard
-        query = cmd.target
-        deleted = delete_spoken_memory(query)
-        guard.record("memory_forget", "general", "deleted" if deleted > 0 else "not_found",
-                     rule="memory.aaron-word", route="voice", actor="aaron",
-                     detail={"query": query, "deleted": deleted})
-        spoken = f"Forgotten: {query}." if deleted > 0 else f"I had no memory of {query} to forget."
-        return {
-            "answer": spoken,
-            "route": "voice",
-            "model": "",
-            "cost_usd": 0.0,
-            "ui": {"forget": query, "deleted": deleted},
-        }
+        # Confirmed soft-forget by memory_id (from orchestrator.voice.memory_command)
+        # or direct spoken query forget (from voice_commands.interpret).
+        from . import operating, guard
+        from .inbox import forget_semantic
+
+        row = operating.forget_project_memory(cmd.target, actor="aaron", channel="voice")
+        if row is not None:
+            await forget_semantic(row)
+            return {"answer": f"Forgotten: {row.get('content')}", "route": "memory",
+                    "model": "", "cost_usd": 0.0, "memory": {"forgotten": cmd.target}}
+
+        deleted = delete_spoken_memory(cmd.target)
+        if deleted > 0:
+            guard.record("memory_forget", "general", "deleted",
+                         rule="memory.aaron-word", route="voice", actor="aaron",
+                         detail={"query": cmd.target, "deleted": deleted})
+            return {
+                "answer": f"Forgotten: {cmd.target}.",
+                "route": "voice",
+                "model": "",
+                "cost_usd": 0.0,
+                "ui": {"forget": cmd.target, "deleted": deleted},
+            }
+        return {"answer": "That fact is no longer in memory.", "route": "memory",
+                "model": "", "cost_usd": 0.0, "ui": {"forget": cmd.target, "deleted": 0}}
 
     if cmd.kind == "voice":
         _phrases, settings, say = VOICE_CONSOLE[cmd.target]

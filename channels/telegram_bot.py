@@ -278,8 +278,8 @@ async def _handle_text(client: httpx.AsyncClient, chat_id: str, text: str) -> No
         lines.append("")
         lines.append(result.get("hint") or "")
         await _send(client, chat_id, "\n".join(lines).strip())
-    elif kind == "remember":
-        await _send(client, chat_id, result.get("message") or "Remembered.")
+    elif kind in ("remember", "forget"):
+        await _send(client, chat_id, result.get("message") or "Done.")
     elif kind == "outcome":
         if result.get("ok"):
             await _send(client, chat_id,

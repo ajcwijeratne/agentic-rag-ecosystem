@@ -3,7 +3,7 @@
    to cache only when offline. Only res.ok responses are cached, API failures
    return 503 JSON, non-navigation asset failures return a network error, and
    only navigation requests fall back to the cached command_centre.html shell. */
-const CACHE = "cc-shell-v13";
+const CACHE = "cc-shell-v14";
 const SHELL = [
   "/app/command_centre.html",
   "/app/manifest.webmanifest",

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { API } from "../../api.js";
 import { ApxConsole, ApxKpis, ApxOrbital } from "../../components/Orbital.jsx";
 import { Stamp } from "../../components/Shared.jsx";
@@ -214,9 +214,331 @@ export function CaptureBox() {
   );
 }
 
+/* Today rows can be started and opened (20 Dec 2026). Start drafts the
+   task's first output into Outputs (orchestrator/task_outputs.py) and opens
+   it in the document pane; tapping a row opens a summary of the task and of
+   its output, if it has one. */
+function taskPayload(row, today) {
+  if (row.kind === "sched") {
+    const m = row.rec || {};
+    return {
+      text: row.title,
+      source: "calendar",
+      record_id: m.record_id || "",
+      date: today,
+      time: row.tm || "",
+      location: m.location || "",
+    };
+  }
+  if (row.kind === "rec") {
+    const c = row.rec || {};
+    return {
+      text: c.title || row.title,
+      source: "email",
+      record_id: c.record_id || "",
+      due: (c.due_at || "").slice(0, 10),
+      counterparty: c.counterparty || "",
+    };
+  }
+  const k = row.task || {};
+  return {
+    text: k.text || row.title,
+    source: k.origin === "meeting" ? "meeting" : "planner",
+    path: k.path || "",
+    src: k.src || "",
+    due: k.due || "",
+    sched: k.sched || "",
+    prio: k.prio || "",
+    raw: (k.raw || "").slice(0, 500),
+  };
+}
+
+async function startTaskOutput(payload, again) {
+  const r = await window.fetch(`${API}/task-outputs/start`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ task: payload, again: !!again }),
+  });
+  let b = null;
+  try {
+    b = await r.json();
+  } catch {
+    // ignore
+  }
+  if (!r.ok) throw new Error((b && b.detail) || "HTTP " + r.status);
+  const id = b && b.output && b.output.id;
+  if (id) window.dispatchEvent(new CustomEvent("cc-open-output", { detail: { id } }));
+  return b;
+}
+
+const SRC_LABEL = {
+  planner: "Daily Planner",
+  meeting: "Meeting action",
+  calendar: "Calendar",
+  email: "Commitment from email",
+};
+
+function TaskPopup({ row, today, onClose, onDone }) {
+  const payload = useMemo(() => taskPayload(row, today), [row, today]);
+  const [out, setOut] = useState(undefined);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const find = useCallback(async () => {
+    try {
+      const r = await window.fetch(`${API}/task-outputs/find`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const b = r.ok ? await r.json() : null;
+      setOut(b ? b.output : null);
+    } catch {
+      setOut(null);
+    }
+  }, [payload]);
+  useEffect(() => {
+    find();
+  }, [find]);
+  useEffect(() => {
+    if (!out || out.status !== "drafting") return;
+    const iv = setInterval(find, 4000);
+    return () => clearInterval(iv);
+  }, [out, find]);
+  useEffect(() => {
+    const k = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
+  const start = async (again) => {
+    setBusy(true);
+    setErr("");
+    try {
+      await startTaskOutput(payload, again);
+      onClose();
+    } catch (e) {
+      setErr((e && e.message) || "Could not start it.");
+    }
+    setBusy(false);
+  };
+  const open = () => {
+    window.dispatchEvent(new CustomEvent("cc-open-output", { detail: { id: out.id } }));
+    onClose();
+  };
+  const fmt = (x) => {
+    if (!x) return "";
+    try {
+      return new Date(x.length === 10 ? x + "T00:00" : x).toLocaleDateString([], {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      });
+    } catch {
+      return x;
+    }
+  };
+  const meta = [
+    ["From", SRC_LABEL[payload.source] || payload.source],
+    payload.source === "calendar" && payload.time
+      ? ["When", payload.time === "all day" ? "All day" : payload.time + " today"]
+      : null,
+    payload.location ? ["Where", payload.location] : null,
+    payload.due ? ["Due", fmt(payload.due)] : null,
+    !payload.due && payload.sched ? ["Scheduled", fmt(payload.sched)] : null,
+    payload.prio ? ["Priority", payload.prio] : null,
+    payload.counterparty ? ["For", payload.counterparty] : null,
+    payload.src ? ["Note", payload.src] : null,
+    row.task && row.task.confirm ? ["Owner", "Not confirmed as yours yet"] : null,
+  ].filter(Boolean);
+  const preview =
+    out && out.content
+      ? out.content.slice(0, 1400) + (out.content.length > 1400 ? "\n\n…" : "")
+      : "";
+  const label = payload.source === "calendar" ? "Start prep" : "Start";
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <div
+        className="tp-box"
+        role="dialog"
+        aria-modal="true"
+        aria-label={row.title}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="tp-head">
+          <h3>{row.title}</h3>
+          <button type="button" className="tp-x" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
+        <dl className="tp-meta">
+          {meta.map(([k, v]) => (
+            <React.Fragment key={k}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </React.Fragment>
+          ))}
+        </dl>
+        <div className="tp-out">
+          <h4>Output</h4>
+          {out === undefined ? (
+            <div className="td-empty">Looking for an output…</div>
+          ) : out === null ? (
+            <div className="td-empty">
+              Not started yet. {label} drafts{" "}
+              {payload.source === "calendar"
+                ? "a prep note for this meeting"
+                : "a first output for this task"}{" "}
+              and saves it in Outputs.
+            </div>
+          ) : (
+            <>
+              <div className="td-empty" style={{ marginBottom: 6 }}>
+                {out.status === "drafting"
+                  ? "Drafting now"
+                  : out.status === "partial"
+                    ? "Stopped part way"
+                    : out.status === "edited"
+                      ? "Draft, edited"
+                      : "Draft"}
+                {out.words ? ` · ${out.words} words` : ""}
+                {out.updated ? ` · ${fmt(out.updated)}` : ""}
+              </div>
+              {preview && (
+                <div
+                  className="tp-prev"
+                  dangerouslySetInnerHTML={{
+                    __html: window.ApexOutputs ? window.ApexOutputs.md(preview) : "",
+                  }}
+                />
+              )}
+            </>
+          )}
+          {err && (
+            <div className="td-empty" style={{ color: "var(--amber)", marginTop: 6 }}>
+              {err}
+            </div>
+          )}
+        </div>
+        <div className="tp-acts">
+          {out ? (
+            <button type="button" className="dp-btn go" onClick={open}>
+              Open draft
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="dp-btn go"
+              disabled={busy || out === undefined}
+              onClick={() => start(false)}
+            >
+              {busy ? "Starting…" : label}
+            </button>
+          )}
+          {out && out.status !== "drafting" && (
+            <button type="button" className="dp-btn" disabled={busy} onClick={() => start(true)}>
+              {busy ? "Starting…" : "Start again"}
+            </button>
+          )}
+          {out && out.obsidian_uri && (
+            <a className="dp-btn" href={out.obsidian_uri}>
+              Open in Obsidian
+            </a>
+          )}
+          {onDone && (
+            <button
+              type="button"
+              className="dp-btn"
+              onClick={() => {
+                onDone();
+                onClose();
+              }}
+            >
+              Done
+            </button>
+          )}
+          <button type="button" className="dp-btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---- Do it: type a new task and Apex starts it now (20 Dec 2026). The task
+   is added to today's Daily Planner note, tagged #concierge, and done with web
+   search ("find me Christmas presents"); the result opens in Outputs. ---- */
+function DoTaskBox({ onAdded }) {
+  const inputId = "td-do-" + useId().replace(/:/g, "");
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const submit = async (e) => {
+    e.preventDefault();
+    const tx = text.trim();
+    if (!tx || busy) return;
+    setBusy(true);
+    setNote("");
+    try {
+      const r = await window.fetch(`${API}/task-outputs/new`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: tx, web: true }),
+      });
+      let b = null;
+      try {
+        b = await r.json();
+      } catch {
+        // ignore
+      }
+      if (!r.ok) throw new Error((b && b.detail) || "HTTP " + r.status);
+      setText("");
+      setNote(
+        "Added to today and started. Apex is searching the web; the result opens in Outputs."
+      );
+      const id = b && b.output && b.output.id;
+      if (id) window.dispatchEvent(new CustomEvent("cc-open-output", { detail: { id } }));
+      if (onAdded) onAdded();
+    } catch (err) {
+      setNote(
+        "Could not start it: " + ((err && err.message) || err) + ". Your text is still in the box."
+      );
+    }
+    setBusy(false);
+  };
+  return (
+    <section className="td-card">
+      <h2 className="td-h">Ask Apex to do something</h2>
+      <form className="td-cap" onSubmit={submit} style={{ marginTop: 0 }}>
+        <label htmlFor={inputId} style={{ position: "absolute", left: -9999 }}>
+          New task for Apex
+        </label>
+        <input
+          id={inputId}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          disabled={busy}
+          placeholder="e.g. Find Christmas presents for Mum and Dad under $80"
+        />
+        <button type="submit" disabled={busy || !text.trim()}>
+          {busy ? "Starting…" : "Do it"}
+        </button>
+      </form>
+      {note && (
+        <div className="td-capnote" role="status">
+          {note}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function TodayBlocks({ t, setView }) {
   const advanced = useAdvanced();
   const [busy, setBusy] = useState("");
+  const [pop, setPop] = useState(null);
+  const [started, setStarted] = useState({});
   const r = t.records || {};
   const v = t.vault;
   const today = _todayISO();
@@ -261,6 +583,47 @@ export function TodayBlocks({ t, setView }) {
     setBusy("");
     t.reload();
   };
+  const go = async (row) => {
+    setStarted((o) => ({ ...o, [row.key]: "starting" }));
+    try {
+      await startTaskOutput(taskPayload(row, today), false);
+      setStarted((o) => ({ ...o, [row.key]: "started" }));
+    } catch {
+      setStarted((o) => ({ ...o, [row.key]: "error" }));
+    }
+  };
+  const goBtn = (row) => {
+    const st = started[row.key];
+    return (
+      <button
+        type="button"
+        className="td-go"
+        disabled={st === "starting"}
+        title={
+          st === "error"
+            ? "Could not start it. Try again."
+            : row.kind === "sched"
+              ? "A meeting gets prep from your notes and emails; a task in the calendar is done like any other task"
+              : "Draft a first output for this"
+        }
+        onClick={() => go(row)}
+      >
+        {st === "starting" ? "Starting…" : st === "started" ? "Open" : st === "error" ? "Retry" : "Start"}
+      </button>
+    );
+  };
+  const openPop = (row) => ({
+    role: "button",
+    tabIndex: 0,
+    className: "td-main",
+    onClick: () => setPop(row),
+    onKeyDown: (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        setPop(row);
+      }
+    },
+  });
   const recAdv = (rec) =>
     advanced && (rec.source_item_id || rec.link) ? (
       <div className="td-adv">
@@ -440,7 +803,7 @@ export function TodayBlocks({ t, setView }) {
 
   const taskRow = (row) => (
     <div key={row.key} className="td-row">
-      <div style={{ flex: "1 1 auto", minWidth: 0 }}>
+      <div {...openPop(row)}>
         <div>{row.title}</div>
         <div className="sub">
           {row.sub
@@ -453,6 +816,7 @@ export function TodayBlocks({ t, setView }) {
             ? <div className="td-adv">{row.task.path}</div>
             : null}
       </div>
+      {goBtn(row)}
       {row.kind === "rec" ? (
         recActs(row.rec)
       ) : (
@@ -491,13 +855,14 @@ export function TodayBlocks({ t, setView }) {
           </div>
         </div>
       )}
+      <DoTaskBox onAdded={() => t.reload()} />
       {card(
         "Schedule today",
         sched,
         (row) => (
           <div key={row.key} className={"td-row" + (row.now ? " now" : "")}>
             <span className="tm">{row.tm}</span>
-            <div style={{ minWidth: 0 }}>
+            <div {...openPop({ ...row, kind: "sched" })}>
               <div>{row.title}</div>
               {row.sub && <div className="sub">{row.sub}</div>}
               {advanced && (
@@ -506,6 +871,7 @@ export function TodayBlocks({ t, setView }) {
                 </div>
               )}
             </div>
+            {goBtn({ ...row, kind: "sched" })}
           </div>
         ),
         schedEmpty,
@@ -566,6 +932,20 @@ export function TodayBlocks({ t, setView }) {
         )}
       </section>
       <CaptureBox />
+      {pop && (
+        <TaskPopup
+          row={pop}
+          today={today}
+          onClose={() => setPop(null)}
+          onDone={
+            pop.kind === "vault"
+              ? () => taskDone(pop.task)
+              : pop.kind === "rec"
+                ? () => recDone(pop.rec, "done")
+                : null
+          }
+        />
+      )}
     </>
   );
 }

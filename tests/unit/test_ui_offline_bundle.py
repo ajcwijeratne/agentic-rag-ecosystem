@@ -141,7 +141,7 @@ def test_modular_source_layout_matches_architecture():
 
 def test_service_worker_precaches_bundle_guards_res_ok_and_scopes_html_fallback():
     sw_text = (UI_DIR / "sw.js").read_text(encoding="utf-8")
-    assert '"cc-shell-v13"' in sw_text
+    assert '"cc-shell-v14"' in sw_text
 
     precached = (
         "/app/command_centre.html",
