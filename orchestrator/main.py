@@ -105,6 +105,8 @@ from .inbox import router as inbox_router
 from .llm_registry import MODELS, available_models
 from .outputs import router as outputs_router
 from .task_outputs import router as task_outputs_router
+from .event_bus import router as event_bus_router
+from .dreamstate import router as dreamstate_router
 from .prompt_assistant import improve_prompt
 from .records_api import router as records_router
 from .router import route_query
@@ -140,6 +142,7 @@ for _router in (
     dashboard_router, deliverables_router, outputs_router, task_outputs_router,
     status_summary_router, inbox_router, voice_router, voice_tts_router,
     screen_router, records_router, constitution_router, guard_router,
+    event_bus_router, dreamstate_router,
 ):
     app.include_router(_router)
 

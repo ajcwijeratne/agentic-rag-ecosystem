@@ -291,11 +291,12 @@ def test_dreamstate_publishes_sse_event_when_event_bus_present(dreamstate_env, m
     asyncio.run(dreamstate.run_dreamstate(dry_run=True, vault_root=dreamstate_env["vault_dir"]))
     assert published == []
 
-    # Live run publishes "dreamstate" event with run_record
+    # Live run publishes "dreamstate" event with run_record (guard.record may also publish "ledger")
     run = asyncio.run(dreamstate.run_dreamstate(dry_run=False, vault_root=dreamstate_env["vault_dir"]))
-    assert len(published) == 1
-    assert published[0][0] == "dreamstate"
-    assert published[0][1]["run_id"] == run["run_id"]
+    ds_events = [ev for ev in published if ev[0] == "dreamstate"]
+    assert len(ds_events) == 1
+    assert ds_events[0][0] == "dreamstate"
+    assert ds_events[0][1]["run_id"] == run["run_id"]
 
 
 def test_dreamstate_fastapi_routes_and_operator_rbac(dreamstate_env, monkeypatch):

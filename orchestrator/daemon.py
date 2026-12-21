@@ -269,6 +269,14 @@ def _log_decision(action: str, detail: dict[str, Any]) -> None:
             f.write(json.dumps(line, default=str) + "\n")
     except Exception:
         logger.exception("failed to write daemon.jsonl")
+    # Live Command Centre update. The bus is in-process: pause/resume from the
+    # API reach the UI at once; decisions made in a separate daemon process are
+    # picked up by the UI's safety poll. A bus fault never affects the daemon.
+    try:
+        from .event_bus import publish
+        publish("daemon", line)
+    except Exception as exc:
+        logger.debug("daemon event publish failed: %s", exc)
 
 
 async def _notify(title: str, body: str, kind: str | None = None, view: str = "overview") -> None:
@@ -718,7 +726,7 @@ async def _maybe_reindex(state: dict[str, Any]) -> None:
 
 async def _maybe_mirror_constitution(state: dict[str, Any]) -> None:
     """Once a day, refresh the read-only vault copy of the constitution, so
-    the note in 13_Command Centre always matches the repo's master copy."""
+    the note in 07_Command_Centre always matches the repo's master copy."""
     today = datetime.now().strftime("%Y-%m-%d")
     if state.get("constitution_mirrored_date") == today:
         return
