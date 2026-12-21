@@ -22,9 +22,9 @@
 # Amendments: only Aaron amends this file (rule change.only-aaron-amends).
 # Git history is the record of every amendment.
 
-version: 3
+version: 4
 adopted: 2026-12-13
-amended: 2026-12-20   # Phase C: one context builder for voice, the persona file, "forget"
+amended: 2026-12-21   # Phase C: person and project cards
 plan: WijerHQ project doc claude/apex-constitution-plan-2026-12-13.md
 
 rules:
@@ -433,6 +433,27 @@ rules:
       - tests/unit/test_second_brain_voice.py::test_forget_on_telegram_and_refused_from_an_agent
       - tests/unit/test_second_brain_voice.py::test_a_loose_forget_does_not_remove_the_wrong_fact
       - tests/unit/test_second_brain_voice.py::test_recall_never_returns_a_forgotten_fact
+    prose_only: false
+    untested: false
+  - id: memory.cards-knowledge-only
+    article: memory
+    text: >-
+      A person or project card gathers what Apex holds about one person or
+      project, built fresh from Aaron's records and from facts he told Apex.
+      It never shows what an agent claimed or a fact Aaron told Apex to forget,
+      and it is read-only: Apex writes cards into the vault and never edits
+      them from there.
+    source: plan Phase C, person and project cards; built 21 Dec 2026
+    status: in_force
+    enforced_by:
+      - orchestrator/cards.py::person_card
+      - orchestrator/cards.py::project_card
+      - orchestrator/cards.py::write_cards_to_vault
+    tests:
+      - tests/unit/test_cards.py::test_a_card_holds_only_what_aaron_told_apex
+      - tests/unit/test_cards.py::test_a_forgotten_fact_leaves_the_card
+      - tests/unit/test_cards.py::test_person_card_gathers_everything_about_one_person
+      - tests/unit/test_cards.py::test_vault_notes_are_written_for_regular_contacts_and_projects
     prose_only: false
     untested: false
   - id: memory.one-context-builder

@@ -94,6 +94,7 @@ from .api_routes.sessions import (
     get_session_detail, get_sessions, new_session, remove_session, search_memory,
     summarise_episode, upload_file,
 )
+from .cards import router as cards_router
 from .constitution import router as constitution_router
 from .cost_tracker import tracker as cost_tracker
 from .dashboard import create_deliverable_from_production, router as dashboard_router
@@ -139,7 +140,7 @@ app.add_middleware(ScopeMiddleware)
 for _router in (
     dashboard_router, deliverables_router, outputs_router, task_outputs_router,
     status_summary_router, inbox_router, voice_router, voice_tts_router,
-    screen_router, records_router, constitution_router, guard_router,
+    screen_router, records_router, constitution_router, guard_router, cards_router,
 ):
     app.include_router(_router)
 

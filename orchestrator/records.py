@@ -431,13 +431,13 @@ def today(now: datetime | None = None) -> dict[str, Any]:
 # Spoken and recalled forms (Phase C: one recall, voice reads records)
 # ---------------------------------------------------------------------------
 
-def say_date(value: str | None) -> str:
+def say_date(value: str | None, with_time: bool = True) -> str:
     """A date as a person says it: "Thursday 27 November". Times keep "3:00 pm"."""
     d = _local_date(value)
     if d is None:
         return ""
     out = f"{d:%A} {d.day} {d:%B}"
-    if value and len(value) > 10:
+    if with_time and value and len(value) > 10:
         try:
             dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
             if dt.tzinfo is None:

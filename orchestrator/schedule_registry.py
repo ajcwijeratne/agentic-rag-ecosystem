@@ -195,6 +195,7 @@ def _n8n_tz():
 _DAEMON_JOBS = [
     ("Knowledge base reindex", "reindexed_date", "kb_reindex", "kb_reindex_error"),
     ("Constitution vault mirror", "constitution_mirrored_date", "constitution_mirrored", "constitution_mirror_error"),
+    ("Person and project cards", "cards_written_date", "cards_written", "cards_error"),
     ("Google sync", "google_sync_at", "google_sync", "google_sync_error"),
     ("Morning due push", "due_push_date", "due_push", "due_push_error"),
     ("Weekly report", "weekly_report_week", "weekly_report", "weekly_report_error"),
@@ -250,6 +251,7 @@ def _daemon_job_timing(key: str, state: dict, now: datetime) -> tuple[str, datet
     daily_hours = {
         "reindexed_date": d.KB_REINDEX_HOUR,
         "constitution_mirrored_date": 0,
+        "cards_written_date": 0,
         "due_push_date": d.PUSH_DUE_HOUR,
         "consolidated_date": d.CONSOLIDATION_HOUR,
         "measured_date": d.MEASURE_HOUR,
@@ -265,8 +267,8 @@ def _daemon_job_timing(key: str, state: dict, now: datetime) -> tuple[str, datet
         else:
             nxt = due_today if now < due_today else now
         expected = today if now >= due_today else (now.date() - timedelta(days=1)).isoformat()
-        when_lbl = "Daily" if key == "constitution_mirrored_date" else f"Daily \u00b7 {fmt_clock(time(hour))}"
-        overdue = (bool(marker) and marker < expected) if key in ("reindexed_date", "constitution_mirrored_date", "due_push_date") else (marker < expected)
+        when_lbl = "Daily" if key in ("constitution_mirrored_date", "cards_written_date") else f"Daily \u00b7 {fmt_clock(time(hour))}"
+        overdue = (bool(marker) and marker < expected) if key in ("reindexed_date", "constitution_mirrored_date", "cards_written_date", "due_push_date") else (marker < expected)
         return when_lbl, nxt, overdue
     if key == "google_sync_at":
         mins = float(d.GOOGLE_SYNC_MINUTES)

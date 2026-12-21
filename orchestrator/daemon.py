@@ -728,6 +728,19 @@ async def _maybe_mirror_constitution(state: dict[str, Any]) -> None:
     save_state(state)
 
 
+async def _maybe_write_cards(state: dict[str, Any]) -> None:
+    """Once a day, refresh the person and project cards in the vault."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    if state.get("cards_written_date") == today:
+        return
+    from . import cards
+    out = await asyncio.to_thread(cards.write_cards_to_vault)
+    if out["people"] or out["projects"]:
+        _log_decision("cards_written", out)
+    state["cards_written_date"] = today
+    save_state(state)
+
+
 async def _maybe_google_sync(state: dict[str, Any]) -> None:
     """Pull Calendar and Gmail into the records store every GOOGLE_SYNC_MINUTES.
 
@@ -979,6 +992,7 @@ async def main() -> None:
         state = load_state()  # re-read in case pause happened mid-cycle
         await _maybe_reindex(state)
         await _maybe_mirror_constitution(state)
+        await _maybe_write_cards(state)
         await _maybe_google_sync(state)
         await _maybe_due_push(state)
         await _maybe_task_outputs(state)

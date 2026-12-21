@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import uuid
 from typing import Any
 
@@ -297,6 +298,13 @@ async def voice_transcribe(
 # Speak-to-answer
 # ---------------------------------------------------------------------------
 
+_CARD_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay)\s+)?(?:apex[,:]?\s+)?(?:tell me about|what do i know about|brief me on|"
+    r"who is|what(?:'s| is) the latest on)\s+(?P<who>.+?)\s*[?.!]*\s*$",
+    re.IGNORECASE,
+)
+
+
 async def memory_command(query: str, session_id: str) -> dict | None:
     """ "Apex, remember that ..." and "Apex, forget that ..." by voice.
 
@@ -323,6 +331,16 @@ async def memory_command(query: str, session_id: str) -> dict | None:
         set_pending(session_id, cmd)
         return {"answer": cmd.confirm, "route": "memory", "model": "", "cost_usd": 0.0,
                 "ui": {"pending": cmd.target, "kind": cmd.kind}}
+    m = _CARD_RE.match(text)
+    if m:
+        # "Tell me about Person A": answered from the person or project card, with
+        # no model. A name nobody has a card for falls through to the normal answer.
+        from . import cards
+
+        found = await asyncio.to_thread(cards.card, m.group("who"))
+        if found is not None:
+            return {"answer": cards.to_speech(found), "route": "memory", "model": "", "cost_usd": 0.0,
+                    "memory": {"card": found["kind"], "name": found["name"]}}
     return None
 
 
