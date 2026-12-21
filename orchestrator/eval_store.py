@@ -17,18 +17,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Generator
 
+from common.db import ensure_schema, open_db
+
 _DB_PATH = Path(os.getenv("EVAL_DB_PATH", "data/evals.db"))
 
 
-@contextmanager
-def _db() -> Generator[sqlite3.Connection, None, None]:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
-        PRAGMA journal_mode=WAL;
-
         CREATE TABLE IF NOT EXISTS eval_runs (
             id          TEXT PRIMARY KEY,
             suite       TEXT NOT NULL,
@@ -68,11 +64,13 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
             ON eval_results(run_id);
         """
     )
-    try:
+
+
+@contextmanager
+def _db() -> Generator[sqlite3.Connection, None, None]:
+    with open_db(_DB_PATH) as conn:
+        ensure_schema(conn, _DB_PATH, "orchestrator.eval_store", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def create_run(suite: str, mode: str) -> str:

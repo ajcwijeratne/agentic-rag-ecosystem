@@ -25,9 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
-import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -35,6 +35,10 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Generator
 from zoneinfo import ZoneInfo
+
+from common.db import ensure_schema, open_db
+
+logger = logging.getLogger(__name__)
 
 _ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.getenv("RECORDS_DB_PATH", str(_ROOT / "data" / "records.db")))
@@ -91,56 +95,17 @@ _SCHEMA = """
     CREATE INDEX IF NOT EXISTS ix_records_kind ON records(kind, status);
 """
 
-_SETUP_LOCK = threading.Lock()
-_READY: set[str] = set()
-
-
-def _setup(path: Path) -> None:
-    """Create the database, switch it to WAL and create the tables, once per
-    file per process.
-
-    Switching to WAL needs the file to itself. Two first connections racing
-    (threads here, or the daemon and the API starting together) can get
-    "database is locked" at once, without the 30 s wait: SQLite refuses rather
-    than risk a deadlock. Threads take turns on a lock; another process is
-    retried for up to about 30 s. WAL is stored in the file, so later
-    connections need none of this."""
-    key = str(path)
-    if key in _READY and path.exists():
-        return
-    with _SETUP_LOCK:
-        if key in _READY and path.exists():
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        for attempt in range(60):
-            try:
-                conn = sqlite3.connect(key, timeout=30.0)
-                try:
-                    conn.execute("PRAGMA journal_mode=WAL")
-                    conn.executescript(_SCHEMA)
-                finally:
-                    conn.close()
-                break
-            except sqlite3.OperationalError as exc:
-                busy = "locked" in str(exc) or "busy" in str(exc)
-                if not busy or attempt == 59:
-                    raise
-                time.sleep(min(1.0, 0.05 * (attempt + 1)))
-        _READY.add(key)
+def _init_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_SCHEMA)
 
 
 @contextmanager
 def _db() -> Generator[sqlite3.Connection, None, None]:
-    _setup(DB_PATH)
     # The daemon and the API run in separate processes and can write at the
-    # same time; wait for the other writer rather than failing at once.
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    try:
+    # same time; common.db.open_db enables WAL and waits up to 30 s on locks.
+    with open_db(DB_PATH) as conn:
+        ensure_schema(conn, DB_PATH, "orchestrator.records", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -183,8 +148,8 @@ def try_lock(name: str, ttl_seconds: int = 1800) -> bool:
                 held = datetime.fromisoformat(json.loads(row["value"]))
                 if (now - held).total_seconds() < ttl_seconds:
                     return False
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignoring malformed lock timestamp for %s: %s", name, exc)
         conn.execute("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (f"lock:{name}", json.dumps(now.isoformat())))
         return True
@@ -444,8 +409,8 @@ def say_date(value: str | None) -> str:
                 dt = dt.replace(tzinfo=timezone.utc)
             t = dt.astimezone(TZ)
             out += " at " + f"{t:%I:%M %p}".lstrip("0").lower()
-        except ValueError:
-            pass
+        except ValueError as exc:
+            logger.debug("Time parse skipped in say_date(%r): %s", value, exc)
     return out
 
 

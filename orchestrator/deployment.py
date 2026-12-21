@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -10,6 +11,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator
+
+from common.db import ensure_schema, open_db, reset_schema_cache
+
+logger = logging.getLogger(__name__)
 
 DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
 BACKUP_DIR = Path(os.getenv("DB_BACKUP_DIR", "logs/db_backups"))
@@ -46,42 +51,39 @@ def _checkpoint_database() -> None:
     if not DB_PATH.exists():
         return
     try:
-        with sqlite3.connect(str(DB_PATH), check_same_thread=False) as conn:
+        with open_db(DB_PATH) as conn:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("WAL checkpoint failed for %s: %s", DB_PATH, exc)
+
+
+def _init_schema(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version    INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL,
+            note       TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS deployment_meta (
+            key        TEXT PRIMARY KEY,
+            value      TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
 
 
 @contextmanager
 def _db() -> Generator[sqlite3.Connection, None, None]:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    try:
+    with open_db(DB_PATH) as conn:
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def migrate() -> dict[str, Any]:
     """Apply idempotent deployment metadata migrations."""
     with _db() as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                version    INTEGER PRIMARY KEY,
-                applied_at TEXT NOT NULL,
-                note       TEXT
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS deployment_meta (
-                key        TEXT PRIMARY KEY,
-                value      TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """)
+        ensure_schema(conn, DB_PATH, "orchestrator.deployment", _init_schema)
         rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
         applied = {int(r["version"]) for r in rows}
         changed = []
@@ -144,10 +146,11 @@ def restore_database(backup_path: str, dry_run: bool = True) -> dict[str, Any]:
     for sidecar in _sidecar_paths(DB_PATH):
         try:
             sidecar.unlink(missing_ok=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to remove SQLite sidecar %s during restore: %s", sidecar, exc)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, DB_PATH)
+    reset_schema_cache()
     result["pre_restore_backup"] = pre_restore
     return result
 
@@ -166,8 +169,8 @@ def releases() -> dict[str, Any]:
     if RELEASES_PATH.is_file():
         try:
             return json.loads(RELEASES_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to parse release manifest %s: %s", RELEASES_PATH, exc)
     return {
         "release": os.getenv("AGENT_RELEASE", "local-dev"),
         "agents": {},
