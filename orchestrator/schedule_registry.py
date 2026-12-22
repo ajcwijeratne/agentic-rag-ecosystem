@@ -201,6 +201,7 @@ _DAEMON_JOBS = [
     ("Memory consolidation", "consolidated_date", "consolidation", "consolidation_error"),
     ("Outcome measure sweep", "measured_date", "measure_sweep", "measure_error"),
     ("Dreamstate overnight synthesis", "last_dreamstate_date", "dreamstate", "dreamstate_error"),
+    ("Dreamstate morning brief push", "last_dreamstate_push_date", "dreamstate_push", "dreamstate_push_error"),
     ("Weekly content initiative", "initiative_week", "weekly_initiative", "initiative_error"),
     ("Monthly learning reflection", "learned_month", "learning_reflection", "learning_error"),
     ("Monthly review", "reviewed_month", "monthly_review", "review_error"),
@@ -248,27 +249,39 @@ def _daemon_job_timing(key: str, state: dict, now: datetime) -> tuple[str, datet
     matching the daemon, which schedules on datetime.now()."""
     d = daemon_ctl
     marker = str(state.get(key) or "")
-    daily_hours = {
-        "reindexed_date": d.KB_REINDEX_HOUR,
-        "constitution_mirrored_date": 0,
-        "due_push_date": d.PUSH_DUE_HOUR,
-        "consolidated_date": d.CONSOLIDATION_HOUR,
-        "measured_date": d.MEASURE_HOUR,
-        "last_dreamstate_date": d.DREAMSTATE_HOUR,
+    daily_slots = {
+        "reindexed_date": (d.KB_REINDEX_HOUR, 0),
+        "constitution_mirrored_date": (0, 0),
+        "due_push_date": (d.PUSH_DUE_HOUR, 0),
+        "consolidated_date": (d.CONSOLIDATION_HOUR, 0),
+        "measured_date": (d.MEASURE_HOUR, 0),
+        "last_dreamstate_date": (d.DREAMSTATE_HOUR, 0),
+        "last_dreamstate_push_date": (
+            getattr(d, "DREAMSTATE_PUSH_HOUR", 6),
+            max(0, min(59, int(getattr(d, "DREAMSTATE_PUSH_MINUTE", 30)))),
+        ),
     }
-    if key in daily_hours:
-        hour = daily_hours[key]
+    if key in daily_slots:
+        hour, minute = daily_slots[key]
         if hour < 0:
             return "Disabled", None, False
         today = now.strftime("%Y-%m-%d")
-        due_today = datetime.combine(now.date(), time(hour))
+        slot_time = time(hour, minute)
+        due_today = datetime.combine(now.date(), slot_time)
         if marker == today:
             nxt = due_today + timedelta(days=1)
         else:
             nxt = due_today if now < due_today else now
         expected = today if now >= due_today else (now.date() - timedelta(days=1)).isoformat()
-        when_lbl = "Daily" if key == "constitution_mirrored_date" else f"Daily \u00b7 {fmt_clock(time(hour))}"
-        overdue = (bool(marker) and marker < expected) if key in ("reindexed_date", "constitution_mirrored_date", "due_push_date", "last_dreamstate_date") else (marker < expected)
+        when_lbl = "Daily" if key == "constitution_mirrored_date" else f"Daily \u00b7 {fmt_clock(slot_time)}"
+        opt_keys = (
+            "reindexed_date",
+            "constitution_mirrored_date",
+            "due_push_date",
+            "last_dreamstate_date",
+            "last_dreamstate_push_date",
+        )
+        overdue = (bool(marker) and marker < expected) if key in opt_keys else (marker < expected)
         return when_lbl, nxt, overdue
     if key == "google_sync_at":
         mins = float(d.GOOGLE_SYNC_MINUTES)

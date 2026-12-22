@@ -62,6 +62,8 @@ CONSOLIDATION_HOUR = int(os.getenv("CONSOLIDATION_HOUR", "2"))
 MEASURE_HOUR = int(os.getenv("MEASURE_HOUR", "3"))
 # Overnight synthesis & morning brief (Second Brain Slice 2). -1 turns it off.
 DREAMSTATE_HOUR = int(os.getenv("DREAMSTATE_HOUR", "5"))
+DREAMSTATE_PUSH_HOUR = int(os.getenv("DREAMSTATE_PUSH_HOUR", "6"))
+DREAMSTATE_PUSH_MINUTE = int(os.getenv("DREAMSTATE_PUSH_MINUTE", "30"))
 # Nightly knowledge-base reindex. Nothing reindexed the vault on a schedule
 # before 21 Nov 2026, so it went stale from 24 Sep. -1 turns it off.
 KB_REINDEX_HOUR = int(os.getenv("KB_REINDEX_HOUR", "1"))
@@ -949,6 +951,55 @@ async def _maybe_dreamstate(state: dict[str, Any], *, now: datetime | None = Non
     return result
 
 
+async def _maybe_dreamstate_push(
+    state: dict[str, Any],
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Deliver today's Dreamstate morning brief to Telegram once per day at
+    DREAMSTATE_PUSH_HOUR:DREAMSTATE_PUSH_MINUTE (default 06:30 local).
+
+    If today's Dreamstate synthesis has not run yet, runs Dreamstate first.
+    """
+    if DREAMSTATE_PUSH_HOUR < 0:
+        return None
+    current = now or _dreamstate_now()
+    today = current.strftime("%Y-%m-%d")
+    if state.get("last_dreamstate_push_date") == today:
+        return None
+    if (current.hour, current.minute) < (DREAMSTATE_PUSH_HOUR, DREAMSTATE_PUSH_MINUTE):
+        return None
+
+    result: dict[str, Any] | None = None
+    try:
+        from . import dreamstate
+
+        latest = dreamstate.load_latest()
+        if not isinstance(latest, dict) or latest.get("date") != today:
+            latest = await dreamstate.run_dreamstate(dry_run=False)
+            state["last_dreamstate_date"] = today
+        result = await dreamstate.deliver_morning_brief(latest)
+        if result.get("error"):
+            _log_decision("dreamstate_push_error", {
+                "run_id": (latest or {}).get("run_id"),
+                "date": today,
+                "error": str(result.get("error"))[:300],
+            })
+        else:
+            _log_decision("dreamstate_push", {
+                "run_id": (latest or {}).get("run_id"),
+                "date": today,
+                "delivered": bool(result.get("delivered")),
+                "telegram_delivered_at": result.get("telegram_delivered_at"),
+            })
+    except Exception as exc:
+        logger.warning("dreamstate morning push failed: %s", exc)
+        _log_decision("dreamstate_push_error", {"error": str(exc)[:300]})
+
+    state["last_dreamstate_push_date"] = today
+    save_state(state)
+    return result
+
+
 async def _maybe_learn(state: dict[str, Any]) -> None:
     """Run the learning reflection once a month on LEARN_DAY."""
     now = datetime.now()
@@ -1045,6 +1096,7 @@ async def main() -> None:
         await _maybe_consolidate(state)
         await _maybe_measure(state)
         await _maybe_dreamstate(state)
+        await _maybe_dreamstate_push(state)
         await _maybe_learn(state)
         await _maybe_weekly_initiative(state)
         await _maybe_review(state)

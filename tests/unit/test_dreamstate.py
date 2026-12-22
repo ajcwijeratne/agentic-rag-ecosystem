@@ -30,6 +30,7 @@ def dreamstate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setenv("DREAMSTATE_DATA_DIR", str(data_dir))
     monkeypatch.setenv("DREAMSTATE_TZ", "Australia/Melbourne")
+    monkeypatch.setenv("DREAMSTATE_LLM", "0")
     monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(vault_dir))
     monkeypatch.setenv("LEDGER_DB_PATH", str(data_dir / "ledger.db"))
     monkeypatch.setenv("MEDIA_DB_PATH", str(data_dir / "media.db"))
@@ -455,3 +456,477 @@ def test_dreamstate_never_leaks_unverified_candidate_evidence(dreamstate_env, mo
     assert all(secret_claim not in h for h in run["highlights"])
     note_text = (dreamstate_env["vault_dir"] / run["note_path"]).read_text(encoding="utf-8")
     assert secret_claim not in note_text
+
+
+# ---------------------------------------------------------------------------
+# Dreamstate v2: LLM Executive Narrative, Guard Privacy & Claim Safety,
+# Morning Telegram Delivery, POST /dreamstate/deliver, and 6:30 AM Daemon Push
+# ---------------------------------------------------------------------------
+
+
+def test_dreamstate_llm_narrative_generation_and_markdown_section(dreamstate_env, monkeypatch):
+    from orchestrator import cost_tracker, fallback_chain
+    from orchestrator.multi_llm import LLMResponse
+
+    _install_standard_mocks(monkeypatch, dreamstate_env["local_date"])
+    monkeypatch.setattr(cost_tracker, "LOG_PATH", dreamstate_env["tmp"] / "logs" / "cost_log.jsonl")
+    cost_tracker.tracker.clear()
+
+    seen_calls: list[dict] = []
+
+    async def fake_call_with_fallback(
+        user_message: str,
+        system_prompt: str = "",
+        history=None,
+        force_model_key=None,
+        force_task_type=None,
+        max_tier: int = 3,
+        max_retries: int = 4,
+        trace=None,
+    ) -> LLMResponse:
+        seen_calls.append({
+            "user_message": user_message,
+            "system_prompt": system_prompt,
+            "force_task_type": force_task_type,
+        })
+        return LLMResponse(
+            content=(
+                "Send the overdue TEQSA risk note before your 10:00 Deakin Academic Board Prep "
+                "meeting, then close out the Swinburne MBA outline and Q1 workshop dates. "
+                "Two governance gates and one research_intelligence proposal are waiting on your review."
+            ),
+            model_key="ollama/llama3",
+            model_label="Llama 3 8B (local)",
+            provider="ollama",
+            input_tokens=210,
+            output_tokens=48,
+            cost_usd=0.0,
+            latency_ms=125,
+            task_type="summary",
+        )
+
+    monkeypatch.setattr(fallback_chain, "call_with_fallback", fake_call_with_fallback)
+
+    # Default env (DREAMSTATE_LLM unset -> "1") runs LLM on live run, skips on dry_run unless explicit
+    monkeypatch.delenv("DREAMSTATE_LLM", raising=False)
+    dry_run_res = asyncio.run(
+        dreamstate.run_dreamstate(dry_run=True, vault_root=dreamstate_env["vault_dir"])
+    )
+    assert dry_run_res["narrative"] == ""
+    assert dry_run_res["narrative_model"] == ""
+    assert seen_calls == []
+
+    # Explicit use_llm=True works even on dry_run
+    dry_with_llm = asyncio.run(
+        dreamstate.run_dreamstate(dry_run=True, use_llm=True, vault_root=dreamstate_env["vault_dir"])
+    )
+    assert "TEQSA risk note" in dry_with_llm["narrative"]
+    assert dry_with_llm["narrative_model"] == "ollama/llama3"
+    assert len(seen_calls) == 1
+
+    # Live run with DREAMSTATE_LLM="1" persists narrative, model, cost task_type, and Markdown section
+    monkeypatch.setenv("DREAMSTATE_LLM", "1")
+    live = asyncio.run(dreamstate.run_dreamstate(vault_root=dreamstate_env["vault_dir"]))
+    assert live["status"] == "ok"
+    assert live["warnings"] == []
+    assert "Deakin Academic Board Prep" in live["narrative"]
+    assert "—" not in live["narrative"]
+    assert live["narrative_model"] == "ollama/llama3"
+    assert len(seen_calls) == 2
+    assert "Send TEQSA risk note" in seen_calls[-1]["user_message"]
+    assert "LinkedIn AI Governance Post" in seen_calls[-1]["user_message"]
+
+    md_text = (dreamstate_env["vault_dir"] / live["note_path"]).read_text(encoding="utf-8")
+    assert "## Executive Narrative" in md_text
+    assert live["narrative"] in md_text
+    assert md_text.index("## Executive Narrative") < md_text.index("## Highlights")
+
+    persisted = dreamstate.load_latest()
+    assert persisted is not None
+    assert persisted["narrative"] == live["narrative"]
+    assert persisted["narrative_model"] == "ollama/llama3"
+
+    summary = cost_tracker.tracker.session_summary()
+    assert "dreamstate/brief" in summary["by_task"]
+
+
+def test_dreamstate_work_data_enforces_local_only_model(dreamstate_env, monkeypatch):
+    """data.work-local: work-classified records/emails force local_only() during narrative synthesis."""
+    from orchestrator import cost_tracker, llm_registry, multi_llm
+
+    _install_standard_mocks(monkeypatch, dreamstate_env["local_date"])
+    monkeypatch.setattr(cost_tracker, "LOG_PATH", dreamstate_env["tmp"] / "logs" / "cost_log.jsonl")
+    monkeypatch.delenv("LLM_LOCAL_ONLY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "AIzaSyTestValidLookingCloudKey123456")
+    monkeypatch.setenv("DREAMSTATE_MODEL", "google/gemini-2.5-flash")
+
+    def work_records_today(now=None):
+        return {
+            "date": dreamstate_env["local_date"],
+            "meetings": [
+                {
+                    "record_id": "m-work",
+                    "title": "Confidential University Senate Briefing",
+                    "start_at": f"{dreamstate_env['local_date']}T09:00:00+11:00",
+                    "data_class": "work",
+                    "origin": "outlook",
+                }
+            ],
+            "due": [],
+            "upcoming": [],
+            "waiting_on": [],
+            "decisions": [],
+        }
+
+    monkeypatch.setattr(records, "today", work_records_today)
+
+    observed: list[dict] = []
+
+    async def fake_ollama(model_id: str, system: str, user: str, history: list[dict]):
+        observed.append({
+            "provider": "ollama",
+            "model_id": model_id,
+            "local_only": llm_registry.local_only(),
+            "requires_local": guard.requires_local(),
+        })
+        return ("You have the Confidential University Senate Briefing at 09:00 today.", 120, 18)
+
+    async def forbidden_cloud(*args, **kwargs):
+        raise AssertionError("Cloud provider must NEVER be called when work content is in scope!")
+
+    monkeypatch.setattr(multi_llm, "_call_ollama", fake_ollama)
+    monkeypatch.setattr(multi_llm, "_call_google", forbidden_cloud)
+    monkeypatch.setattr(multi_llm, "_call_openai", forbidden_cloud)
+    monkeypatch.setattr(multi_llm, "_call_anthropic", forbidden_cloud)
+    monkeypatch.setattr(multi_llm, "_call_deepseek", forbidden_cloud)
+
+    run = asyncio.run(
+        dreamstate.run_dreamstate(use_llm=True, vault_root=dreamstate_env["vault_dir"])
+    )
+
+    assert len(observed) == 1
+    assert observed[0]["provider"] == "ollama"
+    assert observed[0]["local_only"] is True
+    assert observed[0]["requires_local"] is True
+    assert run["narrative_model"] == "ollama/llama3"
+    assert "University Senate Briefing" in run["narrative"]
+
+    # Scope resets cleanly after Dreamstate finishes
+    assert guard.requires_local() is False
+    privacy_events = guard.events(kind="privacy", rule="data.work-local")
+    assert len(privacy_events) >= 1
+    assert privacy_events[0]["result"] == "local_only"
+
+
+def test_dreamstate_work_record_in_sqlite_records_db_enforces_local_only(dreamstate_env, monkeypatch):
+    """Even though records.today() strips data_class in _brief(), Dreamstate looks up record_id
+    so SQLite work records still trigger data.work-local."""
+    from orchestrator import cost_tracker, llm_registry, multi_llm
+
+    monkeypatch.setattr(records, "DB_PATH", dreamstate_env["data_dir"] / "records.db")
+    monkeypatch.setattr(cost_tracker, "LOG_PATH", dreamstate_env["tmp"] / "logs" / "cost_log.jsonl")
+    monkeypatch.delenv("LLM_LOCAL_ONLY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "AIzaSyTestValidLookingCloudKey123456")
+
+    records.upsert_record(
+        "commitment",
+        "work-commit-1",
+        title="Prepare Academic Integrity Committee paper",
+        data_class="work",
+        owner="me",
+        due_at=dreamstate_env["local_date"],
+    )
+    monkeypatch.setattr(consolidation, "verify_candidates", lambda limit=300: asyncio.sleep(0, result={"candidates": 0, "promoted": 0}))
+    monkeypatch.setattr(governance, "pending", lambda: {"items": []})
+    monkeypatch.setattr(harness_store, "list_proposals", lambda status="pending": [])
+    monkeypatch.setattr(
+        operating,
+        "daily_brief",
+        lambda: {"date": dreamstate_env["local_date"], "summary": "", "today": records.today(dreamstate_env["fixed_utc"]), "priorities": [], "project_memory": []},
+    )
+    real_today = records.today
+    monkeypatch.setattr(records, "today", lambda now=None: real_today(now=dreamstate_env["fixed_utc"]))
+
+    called_local: list[bool] = []
+
+    async def fake_ollama(model_id: str, system: str, user: str, history: list[dict]):
+        called_local.append(llm_registry.local_only())
+        return ("Prepare the Academic Integrity Committee paper due today.", 90, 14)
+
+    async def forbidden_cloud(*args, **kwargs):
+        raise AssertionError("Cloud provider called for SQLite work record!")
+
+    monkeypatch.setattr(multi_llm, "_call_ollama", fake_ollama)
+    monkeypatch.setattr(multi_llm, "_call_google", forbidden_cloud)
+
+    run = asyncio.run(
+        dreamstate.run_dreamstate(use_llm=True, run_consolidation=False, vault_root=dreamstate_env["vault_dir"])
+    )
+    assert called_local == [True]
+    assert run["narrative_model"] == "ollama/llama3"
+    assert "Academic Integrity Committee" in run["narrative"]
+
+
+def test_dreamstate_narrative_enforces_guard_review_answer_claim_check(dreamstate_env, monkeypatch):
+    """conduct.never-claim-action: narrative claiming an unperformed action receives Guard correction."""
+    from orchestrator import cost_tracker, fallback_chain
+    from orchestrator.multi_llm import LLMResponse
+
+    _install_standard_mocks(monkeypatch, dreamstate_env["local_date"])
+    monkeypatch.setattr(cost_tracker, "LOG_PATH", dreamstate_env["tmp"] / "logs" / "cost_log.jsonl")
+
+    async def claiming_llm(**kwargs) -> LLMResponse:
+        return LLMResponse(
+            content="I've sent the overdue TEQSA risk note to the Provost and approved your LinkedIn post.",
+            model_key="ollama/llama3",
+            model_label="Llama 3 8B (local)",
+            provider="ollama",
+            input_tokens=100,
+            output_tokens=24,
+            cost_usd=0.0,
+            latency_ms=80,
+            task_type="summary",
+        )
+
+    monkeypatch.setattr(fallback_chain, "call_with_fallback", claiming_llm)
+
+    run = asyncio.run(
+        dreamstate.run_dreamstate(use_llm=True, vault_root=dreamstate_env["vault_dir"])
+    )
+
+    assert guard.CORRECTION.strip() in run["narrative"]
+    safety_events = guard.events(kind="safety", rule="conduct.never-claim-action")
+    assert len(safety_events) >= 1
+    assert safety_events[0]["route"] == "dreamstate"
+
+
+def test_dreamstate_graceful_fallback_when_llm_raises_or_times_out(dreamstate_env, monkeypatch):
+    """Dreamstate must NEVER fail when an LLM is offline or times out."""
+    from orchestrator import fallback_chain
+
+    _install_standard_mocks(monkeypatch, dreamstate_env["local_date"])
+
+    async def broken_llm(**kwargs):
+        raise ConnectionError("Ollama connection refused on 127.0.0.1:11434")
+
+    monkeypatch.setattr(fallback_chain, "call_with_fallback", broken_llm)
+
+    run = asyncio.run(
+        dreamstate.run_dreamstate(use_llm=True, vault_root=dreamstate_env["vault_dir"])
+    )
+
+    assert run["narrative"] == ""
+    assert run["narrative_model"] == ""
+    assert any(w.startswith("narrative:") and "Ollama" in w for w in run["warnings"])
+    assert (dreamstate_env["data_dir"] / "dreamstate_latest.json").is_file()
+    note_file = dreamstate_env["vault_dir"] / run["note_path"]
+    assert note_file.is_file()
+    assert "## Executive Narrative" not in note_file.read_text(encoding="utf-8")
+
+    # Timeout fallback check
+    monkeypatch.setenv("DREAMSTATE_LLM_TIMEOUT_S", "0.5")
+
+    async def slow_llm(**kwargs):
+        await asyncio.sleep(2.0)
+
+    monkeypatch.setattr(fallback_chain, "call_with_fallback", slow_llm)
+    timed_out = asyncio.run(
+        dreamstate.run_dreamstate(use_llm=True, run_consolidation=False, vault_root=dreamstate_env["vault_dir"])
+    )
+    assert timed_out["narrative"] == ""
+    assert any("timed out" in w for w in timed_out["warnings"])
+
+
+def test_deliver_morning_brief_and_post_deliver_route(dreamstate_env, monkeypatch):
+    _install_standard_mocks(monkeypatch, dreamstate_env["local_date"])
+
+    sent_notifications: list[dict] = []
+    published_events: list[tuple[str, dict]] = []
+
+    async def fake_notify(title: str, body: str, tags=None, **kwargs):
+        sent_notifications.append({"title": title, "body": body, "tags": tags})
+        return {"status": "ok", "channels": 1, "title": title, "tags": tags or []}
+
+    fake_notifier_mod = types.SimpleNamespace(notify=fake_notify)
+    monkeypatch.setitem(sys.modules, "notifications.notifier", fake_notifier_mod)
+
+    fake_bus = types.ModuleType("orchestrator.event_bus")
+    fake_bus.publish = lambda topic, data: published_events.append((topic, data))  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "orchestrator.event_bus", fake_bus)
+    monkeypatch.setattr("orchestrator.event_bus", fake_bus, raising=False)
+
+    # Delivering before any run exists fails gracefully without raising
+    no_run_res = asyncio.run(dreamstate.deliver_morning_brief())
+    assert no_run_res["ok"] is False
+    assert no_run_res["delivered"] is False
+    assert no_run_res["reason"] == "no_run"
+    assert sent_notifications == []
+
+    # Generate a Dreamstate run, then test POST /dreamstate/deliver with RBAC
+    run = asyncio.run(dreamstate.run_dreamstate(vault_root=dreamstate_env["vault_dir"]))
+    published_events.clear()
+
+    delivery_utc = dreamstate_env["fixed_utc"] + timedelta(hours=1, minutes=25)
+    monkeypatch.setattr(dreamstate, "_now_utc", lambda: delivery_utc)
+
+    monkeypatch.setenv("API_KEY", "operator-key")
+    monkeypatch.setenv("ADMIN_API_KEY", "admin-key")
+    monkeypatch.setenv(
+        "RBAC_ROLE_KEYS",
+        '{"viewer": "viewer-key", "operator": "operator-key", "admin": "admin-key"}',
+    )
+    importlib.reload(rbac)
+
+    app = FastAPI()
+    app.include_router(dreamstate.router)
+    client = TestClient(app)
+
+    remote_anon = {"x-forwarded-for": "203.0.113.195"}
+    remote_viewer = {"x-forwarded-for": "203.0.113.195", "x-api-key": "viewer-key"}
+    remote_operator = {"x-forwarded-for": "203.0.113.195", "x-api-key": "operator-key"}
+
+    assert client.post("/dreamstate/deliver", headers=remote_anon).status_code == 403
+    assert client.post("/dreamstate/deliver", headers=remote_viewer).status_code == 403
+
+    r_deliv = client.post("/dreamstate/deliver", headers=remote_operator)
+    assert r_deliv.status_code == 200
+    payload = r_deliv.json()
+    assert payload["ok"] is True
+    assert payload["delivered"] is True
+    assert payload["telegram_delivered_at"] == delivery_utc.isoformat(timespec="seconds")
+
+    assert len(sent_notifications) == 1
+    assert "2026-12-21" in sent_notifications[0]["title"]
+    assert "Pending approvals: 2" in sent_notifications[0]["body"]
+    assert "Commitments:" in sent_notifications[0]["body"]
+
+    # Persisted in dreamstate_latest.json and broadcast on event_bus
+    latest = dreamstate.load_latest()
+    assert latest is not None
+    assert latest["run_id"] == run["run_id"]
+    assert latest["telegram_delivered_at"] == delivery_utc.isoformat(timespec="seconds")
+    ds_events = [ev for ev in published_events if ev[0] == "dreamstate"]
+    assert len(ds_events) == 1
+    assert ds_events[0][1]["telegram_delivered_at"] == delivery_utc.isoformat(timespec="seconds")
+
+    # Graceful handling when notifier raises
+    async def broken_notify(title: str, body: str, **kwargs):
+        raise RuntimeError("Telegram gateway timeout")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "notifications.notifier",
+        types.SimpleNamespace(notify=broken_notify),
+    )
+    err_res = asyncio.run(dreamstate.deliver_morning_brief())
+    assert err_res["ok"] is False
+    assert err_res["delivered"] is False
+    assert "Telegram gateway timeout" in err_res["error"]
+
+
+def test_daemon_maybe_dreamstate_push_runs_once_daily_at_630_and_synthesizes_if_missing(
+    dreamstate_env, monkeypatch
+):
+    _install_standard_mocks(monkeypatch, dreamstate_env["local_date"])
+    monkeypatch.setattr(daemon, "DREAMSTATE_PUSH_HOUR", 6)
+    monkeypatch.setattr(daemon, "DREAMSTATE_PUSH_MINUTE", 30)
+
+    sent: list[tuple[str, str]] = []
+
+    async def fake_notify(title: str, body: str, tags=None, **kwargs):
+        sent.append((title, body))
+        return {"status": "ok", "channels": 1}
+
+    monkeypatch.setitem(
+        sys.modules,
+        "notifications.notifier",
+        types.SimpleNamespace(notify=fake_notify),
+    )
+
+    synth_calls = 0
+    real_run = dreamstate.run_dreamstate
+
+    async def tracked_run(**kwargs):
+        nonlocal synth_calls
+        synth_calls += 1
+        return await real_run(**kwargs)
+
+    monkeypatch.setattr(dreamstate, "run_dreamstate", tracked_run)
+
+    state = daemon.load_state()
+
+    # 06:29 local -> before 06:30 push window, does nothing
+    at_629 = datetime(2026, 12, 21, 6, 29, 0)
+    assert asyncio.run(daemon._maybe_dreamstate_push(state, now=at_629)) is None
+    assert synth_calls == 0
+    assert sent == []
+    assert "last_dreamstate_push_date" not in state
+
+    # 06:30 local -> no brief generated yet today, so synthesizes first and then delivers
+    push_utc = datetime(2026, 12, 20, 19, 30, 5, tzinfo=timezone.utc)
+    monkeypatch.setattr(daemon, "_now_iso", lambda: push_utc.isoformat(timespec="seconds"))
+    monkeypatch.setattr(dreamstate, "_now_utc", lambda: push_utc)
+
+    at_630 = datetime(2026, 12, 21, 6, 30, 0)
+    res = asyncio.run(daemon._maybe_dreamstate_push(state, now=at_630))
+    assert res is not None
+    assert res["delivered"] is True
+    assert synth_calls == 1
+    assert len(sent) == 1
+    assert state["last_dreamstate_push_date"] == "2026-12-21"
+    assert daemon.load_state()["last_dreamstate_push_date"] == "2026-12-21"
+
+    # 08:15 same day -> skipped (once per day)
+    at_815 = datetime(2026, 12, 21, 8, 15, 0)
+    assert asyncio.run(daemon._maybe_dreamstate_push(state, now=at_815)) is None
+    assert synth_calls == 1
+    assert len(sent) == 1
+
+    # Next day when 05:00 synthesis already ran -> delivers existing run without re-synthesizing
+    next_utc = push_utc + timedelta(days=1)
+    monkeypatch.setattr(daemon, "_now_iso", lambda: next_utc.isoformat(timespec="seconds"))
+    monkeypatch.setattr(dreamstate, "_now_utc", lambda: next_utc)
+    asyncio.run(real_run(dry_run=False, vault_root=dreamstate_env["vault_dir"]))
+
+    next_630 = datetime(2026, 12, 22, 6, 30, 0)
+    res2 = asyncio.run(daemon._maybe_dreamstate_push(state, now=next_630))
+    assert res2 is not None
+    assert res2["delivered"] is True
+    assert synth_calls == 1  # did not re-run synthesis since 2026-12-22 brief already existed
+    assert len(sent) == 2
+    assert state["last_dreamstate_push_date"] == "2026-12-22"
+
+    # Schedule registry reports Dreamstate morning brief push as OK at Daily · 6:30am
+    daemon.HEARTBEAT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    daemon.HEARTBEAT_PATH.write_text("ok", encoding="utf-8")
+    os.utime(daemon.HEARTBEAT_PATH, (next_utc.timestamp(), next_utc.timestamp()))
+    rows = {r["name"]: r for r in schedule_registry.daemon_rows(next_utc + timedelta(seconds=10))}
+    assert "Dreamstate morning brief push" in rows
+    assert rows["Dreamstate morning brief push"]["when"] == "Daily · 6:30am"
+    assert rows["Dreamstate morning brief push"]["stl"] == "OK"
+
+    monkeypatch.setattr(daemon, "DREAMSTATE_PUSH_HOUR", -1)
+    disabled_rows = {r["name"]: r for r in schedule_registry.daemon_rows(next_utc + timedelta(seconds=10))}
+    assert disabled_rows["Dreamstate morning brief push"]["when"] == "Disabled"
+
+
+def test_dreamstate_card_ui_bundle_includes_narrative_and_telegram_delivery():
+    repo_root = Path(__file__).resolve().parents[2]
+    card_src = (repo_root / "ui" / "src" / "views" / "today" / "DreamstateCard.jsx").read_text(
+        encoding="utf-8"
+    )
+    bundle_js = (repo_root / "ui" / "dist" / "command_centre.bundle.js").read_text(
+        encoding="utf-8"
+    )
+
+    for token in (
+        "dreamstate-narrative",
+        "Sent to Telegram",
+        "Send brief",
+        "/dreamstate/deliver",
+        "telegram_delivered_at",
+    ):
+        assert token in card_src, f"missing {token!r} in DreamstateCard.jsx"
+        assert token in bundle_js, f"missing {token!r} in rebuilt command_centre.bundle.js"
+
+

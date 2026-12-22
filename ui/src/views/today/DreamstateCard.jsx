@@ -12,6 +12,7 @@ export function DreamstateCard({ setView, compact = false, onUpdated }) {
     at: 0,
   });
   const [running, setRunning] = useState(false);
+  const [delivering, setDelivering] = useState(false);
   const [feedback, setFeedback] = useState(null); // { kind: "ok" | "err", text: string }
 
   const loadLatest = useCallback(async () => {
@@ -103,7 +104,56 @@ export function DreamstateCard({ setView, compact = false, onUpdated }) {
     }
   };
 
+  const handleDeliverBrief = async () => {
+    if (delivering || running || !state.run) return;
+    setDelivering(true);
+    setFeedback(null);
+    try {
+      const data = await fetchJson("/dreamstate/deliver", {
+        method: "POST",
+      });
+      const nextRun = data && data.run ? data.run : null;
+      if (nextRun) {
+        setState({
+          loading: false,
+          offline: false,
+          run: nextRun,
+          at: Date.now(),
+        });
+      } else {
+        await loadLatest();
+      }
+      if (data && (data.delivered || data.ok)) {
+        setFeedback({
+          kind: "ok",
+          text: "Morning brief sent to Telegram.",
+        });
+      } else {
+        setFeedback({
+          kind: "err",
+          text:
+            (data && (data.error || data.message)) ||
+            "Telegram channel is not configured yet.",
+        });
+      }
+      if (onUpdated && nextRun) onUpdated(nextRun);
+    } catch (err) {
+      setFeedback({
+        kind: "err",
+        text:
+          err && err.status === 404
+            ? "Dreamstate delivery endpoint is not available on this server yet."
+            : `Could not send brief: ${(err && err.message) || "orchestrator unreachable"}`,
+      });
+    } finally {
+      setDelivering(false);
+    }
+  };
+
   const run = state.run;
+  const narrative = typeof run?.narrative === "string" ? run.narrative.trim() : "";
+  const telegramDeliveredAt =
+    typeof run?.telegram_delivered_at === "string" ? run.telegram_delivered_at.trim() : "";
   const highlights = Array.isArray(run?.highlights) ? run.highlights.filter(Boolean) : [];
   const memoryPromoted = Number(run?.memory_promoted ?? 0);
   const pendingApprovals = Number(run?.pending_approvals ?? 0);
@@ -129,6 +179,14 @@ export function DreamstateCard({ setView, compact = false, onUpdated }) {
           <h2 className="dreamstate-title">Dreamstate Morning Brief</h2>
         </div>
         <div className="dreamstate-meta">
+          {telegramDeliveredAt && (
+            <span
+              className="dreamstate-chip accent-teal"
+              title={`Delivered at ${telegramDeliveredAt}`}
+            >
+              Sent to Telegram
+            </span>
+          )}
           {run?.status && (
             <span
               className={
@@ -181,6 +239,25 @@ export function DreamstateCard({ setView, compact = false, onUpdated }) {
             )}
           </div>
 
+          {narrative && (
+            <p
+              className="dreamstate-narrative"
+              style={{
+                margin: "11px 0 2px",
+                padding: "9px 12px",
+                borderLeft: "2px solid var(--gold, #f4b23f)",
+                borderRadius: "0 8px 8px 0",
+                background: "rgba(244, 178, 63, 0.06)",
+                fontSize: compact ? "12.6px" : "13.2px",
+                lineHeight: 1.55,
+                color: "var(--ink)",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {narrative}
+            </p>
+          )}
+
           {highlights.length > 0 && (
             <ul className="dreamstate-highlights">
               {highlights.slice(0, compact ? 4 : 6).map((item, idx) => (
@@ -209,8 +286,16 @@ export function DreamstateCard({ setView, compact = false, onUpdated }) {
         )}
         <button
           type="button"
+          className="dp-btn"
+          disabled={delivering || running || !run}
+          onClick={handleDeliverBrief}
+        >
+          {delivering ? "Sending…" : "Send brief"}
+        </button>
+        <button
+          type="button"
           className="dp-btn go"
-          disabled={running}
+          disabled={running || delivering}
           onClick={handleRunSynthesis}
         >
           {running ? "Synthesising…" : "Run synthesis"}
