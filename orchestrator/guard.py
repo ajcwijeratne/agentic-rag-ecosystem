@@ -51,6 +51,7 @@ from typing import Any, Iterable, Iterator
 import yaml
 from fastapi import APIRouter, Depends, HTTPException
 
+from common.db import ensure_schema, open_db
 from common.rbac import require_role
 
 logger = logging.getLogger(__name__)
@@ -84,28 +85,26 @@ def _ledger_path() -> Path:
     return Path(os.getenv("LEDGER_DB_PATH", str(_REPO / "data" / "ledger.db")))
 
 
+def _init_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS ledger (id TEXT PRIMARY KEY, at TEXT NOT NULL, "
+        "kind TEXT NOT NULL, action TEXT, result TEXT, rule TEXT, route TEXT, "
+        "actor TEXT, detail TEXT)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS ledger_at ON ledger(at)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS guard_actions (action_id TEXT PRIMARY KEY, "
+        "created_at TEXT, updated_at TEXT, tool TEXT, display TEXT, args TEXT, "
+        "tier TEXT, route TEXT, reason TEXT, status TEXT, result TEXT)"
+    )
+
+
 @contextmanager
 def _db() -> Iterator[sqlite3.Connection]:
     path = _ledger_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS ledger (id TEXT PRIMARY KEY, at TEXT NOT NULL, "
-            "kind TEXT NOT NULL, action TEXT, result TEXT, rule TEXT, route TEXT, "
-            "actor TEXT, detail TEXT)"
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS ledger_at ON ledger(at)")
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS guard_actions (action_id TEXT PRIMARY KEY, "
-            "created_at TEXT, updated_at TEXT, tool TEXT, display TEXT, args TEXT, "
-            "tier TEXT, route TEXT, reason TEXT, status TEXT, result TEXT)"
-        )
+    with open_db(path) as conn:
+        ensure_schema(conn, path, "orchestrator.guard", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def record(kind: str, action: str = "", result: str = "", *, rule: str | None = None,
@@ -157,8 +156,8 @@ def events(kind: str | None = None, limit: int = 100, rule: str | None = None) -
         d = dict(r)
         try:
             d["detail"] = json.loads(d.get("detail") or "{}")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("guard ledger detail parse failed: %s", exc)
         out.append(d)
     return out
 
@@ -250,8 +249,8 @@ def _action_row(r: sqlite3.Row | None) -> dict[str, Any] | None:
     for k in ("args", "result"):
         try:
             d[k] = json.loads(d.get(k) or "null")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("guard action %s JSON parse failed: %s", k, exc)
     return d
 
 
@@ -278,8 +277,8 @@ def queue_tool_call(tool: str, display: str | None, args: dict[str, Any], *, tie
             threading.Thread(target=push.send, args=("approval", f"Approve tool: {display or tool}",
                              reason or "A tool call is waiting for you."),
                              kwargs={"url": push.app_url("approvals")}, daemon=True).start()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("guard push notification dispatch failed: %s", exc)
     action = get_action(action_id) or {"action_id": action_id}
     _publish_event("guard_action", {
         "action_id": action_id,

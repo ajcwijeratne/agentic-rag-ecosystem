@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator
 
+from common.db import ensure_schema, open_db
 from media import registry
 
 from orchestrator.doc_types import DOC_GATES, is_document
@@ -38,9 +39,16 @@ GATES = (
     "tool_call",
 )
 
-_DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
+_DEFAULT_DB_PATH = Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
+_DB_PATH = _DEFAULT_DB_PATH
 
 logger = logging.getLogger(__name__)
+
+
+def _db_path() -> Path:
+    if _DB_PATH != _DEFAULT_DB_PATH:
+        return Path(_DB_PATH)
+    return Path(os.getenv("MEDIA_DB_PATH", "data/media.db"))
 
 
 def _publish_approval(payload: dict[str, Any]) -> None:
@@ -56,12 +64,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-@contextmanager
-def _db() -> Generator[sqlite3.Connection, None, None]:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS gate_approvals (
             id        TEXT PRIMARY KEY,
@@ -74,12 +77,14 @@ def _db() -> Generator[sqlite3.Connection, None, None]:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS ix_gate_target ON gate_approvals(gate,target_id,status)")
-    conn.commit()
-    try:
+
+
+@contextmanager
+def _db() -> Generator[sqlite3.Connection, None, None]:
+    path = _db_path()
+    with open_db(path) as conn:
+        ensure_schema(conn, path, "orchestrator.governance", _init_schema)
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def _approval(gate: str, target_id: str) -> dict | None:
@@ -143,7 +148,8 @@ def approve(gate: str, target_id: str, actor: str = "operator", note: str = "", 
     if last and last.get("status") == status:
         try:
             age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(last.get("at")))).total_seconds()
-        except Exception:
+        except Exception as exc:
+            logger.debug("governance duplicate approval timestamp parse failed: %s", exc)
             age = None
         if age is not None and 0 <= age < 120:
             return {**last, "duplicate": True}
@@ -170,8 +176,8 @@ def approve(gate: str, target_id: str, actor: str = "operator", note: str = "", 
 
         guard.record("approval", f"{gate}:{target_id}", status, rule="authority.gates",
                      actor=actor, detail={"note": note[:300]} if note else None)
-    except Exception:  # noqa: BLE001 - the ledger never blocks an approval
-        pass
+    except Exception as exc:  # noqa: BLE001 - the ledger never blocks an approval
+        logger.debug("governance ledger record failed: %s", exc)
     if gate == "tool_call":
         try:
             from orchestrator import guard
@@ -261,7 +267,8 @@ def _mark_generated_assets_reviewed(production_id: str, actor: str, note: str) -
         from orchestrator import production
 
         prod = production.get_production(production_id)
-    except Exception:
+    except Exception as exc:
+        logger.debug("governance get_production(%s) failed: %s", production_id, exc)
         prod = None
     if not prod:
         return
