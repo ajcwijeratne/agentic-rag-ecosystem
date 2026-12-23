@@ -44,9 +44,30 @@ DATA_DIR = Path(os.getenv("DREAMSTATE_DATA_DIR", str(_DEFAULT_DATA_DIR)))
 
 LATEST_FILENAME = "dreamstate_latest.json"
 HISTORY_FILENAME = "dreamstate_history.jsonl"
+KB_MISSES_FILENAME = "kb_misses.jsonl"
+KB_MISSES_WINDOW = 200
+KB_LOW_SCORE_THRESHOLD = 0.30
+_DEFAULT_BENCH_LATEST_PATH = _ROOT / "logs" / "bench_latest.json"
+BENCH_LATEST_PATH = Path(os.getenv("BENCH_LATEST_PATH", str(_DEFAULT_BENCH_LATEST_PATH)))
+BENCH_MIN_ROUTER_ACCURACY = 0.90
+BENCH_MIN_RECALL_AT_5 = 0.90
+MAX_PROPOSALS_PER_RUN = 3
 VAULT_SUBDIR = "07_Command_Centre/Dreamstate"
 DEFAULT_TZ = "Australia/Melbourne"
 DEFAULT_LLM_TIMEOUT_S = 25.0
+
+_NORM_TOKEN_RE = re.compile(r"[a-z0-9$]+")
+_MISS_STOPWORDS = frozenset({
+    "about", "after", "again", "against", "also", "always", "among", "around",
+    "because", "been", "before", "being", "below", "between", "both", "could",
+    "does", "doing", "down", "during", "each", "even", "every", "from", "further",
+    "give", "have", "having", "here", "how", "into", "just", "know", "like",
+    "make", "many", "more", "most", "much", "must", "need", "only", "other",
+    "over", "same", "should", "show", "some", "such", "tell", "than", "that",
+    "their", "them", "then", "there", "these", "they", "this", "those", "through",
+    "under", "until", "very", "want", "were", "what", "when", "where", "which",
+    "while", "with", "within", "without", "would", "your",
+})
 
 _MODEL_ERROR_RE = re.compile(
     r"^\[(?:No model could be reached|[a-z0-9_.-]+/[^\]]+\berror:)",
@@ -112,6 +133,25 @@ def _resolve_data_dir() -> Path:
         return Path(DATA_DIR)
     env = os.getenv("DREAMSTATE_DATA_DIR", "").strip()
     return Path(env) if env else Path(DATA_DIR)
+
+
+def _resolve_kb_misses_path() -> Path:
+    env = os.getenv("KB_MISS_LOG", "").strip()
+    if env:
+        return Path(env)
+    return _resolve_data_dir() / KB_MISSES_FILENAME
+
+
+def _resolve_bench_latest_path() -> Path:
+    if BENCH_LATEST_PATH != _DEFAULT_BENCH_LATEST_PATH:
+        return Path(BENCH_LATEST_PATH)
+    env = os.getenv("BENCH_LATEST_PATH", "").strip()
+    if env:
+        return Path(env)
+    data_dir = _resolve_data_dir()
+    if data_dir != _DEFAULT_DATA_DIR:
+        return data_dir.parent / "logs" / "bench_latest.json"
+    return Path(BENCH_LATEST_PATH)
 
 
 def _tz() -> Any:
@@ -267,6 +307,485 @@ def _collect_harness_proposals() -> tuple[list[dict[str, Any]], str | None]:
     except Exception as exc:
         logger.warning("dreamstate harness proposals check failed: %s", exc)
         return [], f"harness: {str(exc)[:240]}"
+
+
+def _collect_kb_misses(
+    limit: int = KB_MISSES_WINDOW,
+) -> tuple[int, list[dict[str, Any]], str | None]:
+    """Inspect recent retrieval misses from `data/kb_misses.jsonl`.
+
+    Aggregates recurring normalized queries (count >= 2), recurring domain terms
+    (count >= 2), and severe low-score / zero-hit misses (`dense_top < 0.30` or
+    zero dense & sparse hits). Returns `(kb_misses_count, recurring_misses, warning)`.
+    """
+    path = _resolve_kb_misses_path()
+    if not path.is_file():
+        return 0, [], None
+    try:
+        raw_lines = path.read_text(encoding="utf-8").splitlines()
+    except Exception as exc:
+        logger.warning("dreamstate kb_misses read failed: %s", exc)
+        return 0, [], f"kb_misses: {str(exc)[:240]}"
+
+    rows: list[dict[str, Any]] = []
+    for line in raw_lines[-max(1, int(limit)):]:
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            item = json.loads(s)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            rows.append(item)
+
+    if not rows:
+        return 0, [], None
+
+    by_query: dict[str, dict[str, Any]] = {}
+    by_term: dict[str, dict[str, Any]] = {}
+    low_scores: list[dict[str, Any]] = []
+
+    for row in rows:
+        raw_q = str(row.get("query") or "").strip()
+        if not raw_q:
+            continue
+        tokens = _NORM_TOKEN_RE.findall(raw_q.lower())
+        if not tokens:
+            continue
+        norm_q = " ".join(tokens)
+        coll = str(row.get("collection") or "obsidian_vault").strip() or "obsidian_vault"
+        raw_score = row.get("dense_top", row.get("score", 0.0))
+        score = float(raw_score) if isinstance(raw_score, (int, float)) else 0.0
+        dh_raw = row.get("dense_hits")
+        sh_raw = row.get("sparse_hits")
+        zero_hits = (
+            isinstance(dh_raw, (int, float))
+            and isinstance(sh_raw, (int, float))
+            and int(dh_raw) == 0
+            and int(sh_raw) == 0
+        )
+
+        q_entry = by_query.setdefault(
+            norm_q,
+            {
+                "sample": raw_q[:120],
+                "count": 0,
+                "min_score": score,
+                "collections": set(),
+            },
+        )
+        q_entry["count"] += 1
+        q_entry["min_score"] = min(float(q_entry["min_score"]), score)
+        q_entry["collections"].add(coll)
+
+        distinct_terms = {
+            t
+            for t in tokens
+            if len(t) >= 4 and not t.isdigit() and t not in _MISS_STOPWORDS
+        }
+        for term in distinct_terms:
+            t_entry = by_term.setdefault(
+                term,
+                {
+                    "sample": raw_q[:120],
+                    "count": 0,
+                    "min_score": score,
+                    "collections": set(),
+                    "queries": set(),
+                },
+            )
+            t_entry["count"] += 1
+            t_entry["min_score"] = min(float(t_entry["min_score"]), score)
+            t_entry["collections"].add(coll)
+            t_entry["queries"].add(norm_q)
+
+        if score < KB_LOW_SCORE_THRESHOLD or zero_hits:
+            low_scores.append({
+                "norm_q": norm_q,
+                "sample": raw_q[:120],
+                "score": round(score, 3),
+                "collection": coll,
+            })
+
+    recurring: list[dict[str, Any]] = []
+    covered_queries: set[str] = set()
+
+    for norm_q, info in sorted(
+        by_query.items(),
+        key=lambda kv: (-int(kv[1]["count"]), float(kv[1]["min_score"]), kv[0]),
+    ):
+        if int(info["count"]) >= 2:
+            covered_queries.add(norm_q)
+            recurring.append({
+                "kind": "query",
+                "key": norm_q,
+                "label": info["sample"],
+                "count": int(info["count"]),
+                "min_score": round(float(info["min_score"]), 3),
+                "collections": sorted(info["collections"]),
+            })
+
+    for term, info in sorted(
+        by_term.items(),
+        key=lambda kv: (-int(kv[1]["count"]), float(kv[1]["min_score"]), kv[0]),
+    ):
+        if int(info["count"]) < 2:
+            continue
+        # Include recurring terms that span queries not already collapsed into one identical query
+        if info["queries"] - covered_queries:
+            recurring.append({
+                "kind": "term",
+                "key": term,
+                "label": term,
+                "sample_query": info["sample"],
+                "count": int(info["count"]),
+                "min_score": round(float(info["min_score"]), 3),
+                "collections": sorted(info["collections"]),
+            })
+
+    for item in sorted(low_scores, key=lambda x: (float(x["score"]), x["norm_q"])):
+        if item["norm_q"] in covered_queries:
+            continue
+        if any(r["kind"] == "low_score" and r["key"] == item["norm_q"] for r in recurring):
+            continue
+        recurring.append({
+            "kind": "low_score",
+            "key": item["norm_q"],
+            "label": item["sample"],
+            "count": int(by_query.get(item["norm_q"], {}).get("count", 1)),
+            "min_score": item["score"],
+            "collections": [item["collection"]],
+        })
+
+    return len(rows), recurring[:8], None
+
+
+def _collect_benchmark_snapshot() -> tuple[dict[str, Any] | None, str | None]:
+    """Inspect `logs/bench_latest.json` if present and summarize regressions."""
+    path = _resolve_bench_latest_path()
+    if not path.is_file():
+        return None, None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("dreamstate benchmark snapshot read failed: %s", exc)
+        return None, f"benchmark_snapshot: {str(exc)[:240]}"
+    if not isinstance(raw, dict):
+        return None, "benchmark_snapshot: top-level JSON must be an object"
+
+    def _opt_float(val: Any) -> float | None:
+        if isinstance(val, bool) or val is None:
+            return None
+        if isinstance(val, (int, float)):
+            return round(float(val), 4)
+        return None
+
+    router_block = raw.get("router") if isinstance(raw.get("router"), dict) else {}
+    retrieval_block = raw.get("retrieval") if isinstance(raw.get("retrieval"), dict) else {}
+
+    router_acc = _opt_float(
+        raw.get("router_accuracy")
+        if raw.get("router_accuracy") is not None
+        else router_block.get("accuracy")
+    )
+    recall_at_5 = _opt_float(
+        raw.get("retrieval_recall_at_5")
+        if raw.get("retrieval_recall_at_5") is not None
+        else retrieval_block.get("recall_at_5")
+    )
+    mrr = _opt_float(
+        raw.get("retrieval_mrr")
+        if raw.get("retrieval_mrr") is not None
+        else retrieval_block.get("mrr")
+    )
+    asr_ready_raw = raw.get("asr_script_ready")
+    asr_ready = bool(asr_ready_raw) if isinstance(asr_ready_raw, bool) else None
+
+    live_block = raw.get("live") if isinstance(raw.get("live"), dict) else None
+    live_services: dict[str, bool] = {}
+    unreachable: list[str] = []
+    if live_block is not None:
+        for svc in ("qdrant", "ollama", "orchestrator", "voice_service"):
+            svc_data = live_block.get(svc)
+            if isinstance(svc_data, dict) and "reachable" in svc_data:
+                ok = bool(svc_data.get("reachable"))
+                live_services[svc] = ok
+                if not ok:
+                    unreachable.append(svc)
+
+    regressions: list[str] = []
+    if router_acc is not None and router_acc < BENCH_MIN_ROUTER_ACCURACY:
+        regressions.append(
+            f"router_accuracy {router_acc:.1%} below {BENCH_MIN_ROUTER_ACCURACY:.0%}"
+        )
+    if recall_at_5 is not None and recall_at_5 < BENCH_MIN_RECALL_AT_5:
+        regressions.append(
+            f"retrieval_recall_at_5 {recall_at_5:.1%} below {BENCH_MIN_RECALL_AT_5:.0%}"
+        )
+    if unreachable:
+        regressions.append(f"unreachable live services ({', '.join(unreachable)})")
+
+    return {
+        "timestamp": str(raw.get("timestamp") or ""),
+        "mode": str(raw.get("mode") or ("live" if live_block is not None else "offline")),
+        "router_accuracy": router_acc,
+        "retrieval_recall_at_5": recall_at_5,
+        "retrieval_mrr": mrr,
+        "asr_script_ready": asr_ready,
+        "live_services": live_services,
+        "unreachable_services": unreachable,
+        "regressions": regressions,
+    }, None
+
+
+def _norm_dedup_key(val: Any) -> str:
+    return " ".join(str(val or "").strip().lower().split())
+
+
+def _build_self_improvement_candidates(
+    *,
+    date_str: str,
+    kb_misses_count: int,
+    recurring_misses: list[dict[str, Any]],
+    benchmark_summary: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Build bounded, safe Self-Harness candidate proposals for concrete signals.
+
+    Targets only non-protected KB/prompt tuning files under WIJERCO_PATH and
+    never auto-applies (`change.self-improve-proposes`, `change.only-aaron-amends`).
+    """
+    candidates: list[dict[str, Any]] = []
+
+    if recurring_misses:
+        lead = recurring_misses[0]
+        slug_key = re.sub(r"[^a-z0-9]+", "_", str(lead.get("key") or "kb").lower()).strip("_")[:48] or "kb"
+        fingerprint = f"dreamstate:kb_miss:{slug_key}"
+        lead_label = str(lead.get("label") or lead.get("key") or "recurring topic").strip()[:72]
+        title = f"KB retrieval miss: {lead_label}"
+        topics = ", ".join(
+            str(m.get("label") or m.get("key") or "").strip()[:45]
+            for m in recurring_misses[:3]
+            if str(m.get("label") or m.get("key") or "").strip()
+        )
+        rule = (
+            f"Expand KB coverage, section headings, and query synonyms for recurring retrieval "
+            f"misses ({topics}); state explicitly when primary vault notes are missing."
+        )
+        base_score = round(float(lead.get("min_score") or 0.0), 4)
+        cand_score = round(min(1.0, max(0.55, base_score + 0.25)), 4)
+        candidates.append({
+            "fingerprint": fingerprint,
+            "title": title,
+            "department": "research_intelligence",
+            "target_file": "AGENTS/departments/research-intelligence.md",
+            "failure_pattern": title,
+            "rule": rule,
+            "baseline_score": base_score,
+            "candidate_score": cand_score,
+            "heldout_delta": 0.0,
+            "evidence": {
+                "source": "dreamstate",
+                "signal": "kb_misses",
+                "fingerprint": fingerprint,
+                "title": title,
+                "date": date_str,
+                "kb_misses_count": kb_misses_count,
+                "recurring_misses": recurring_misses[:5],
+            },
+        })
+
+    if isinstance(benchmark_summary, dict):
+        router_acc = benchmark_summary.get("router_accuracy")
+        if isinstance(router_acc, (int, float)) and router_acc < BENCH_MIN_ROUTER_ACCURACY:
+            fingerprint = "dreamstate:bench:router_accuracy"
+            title = "Benchmark regression: router accuracy below 90%"
+            rule = (
+                f"Tighten department routing intent cues and disambiguate borderline queries "
+                f"(router accuracy {float(router_acc):.1%}, target at least 90.0%)."
+            )
+            candidates.append({
+                "fingerprint": fingerprint,
+                "title": title,
+                "department": "orchestrator",
+                "target_file": "AGENTS/ORCHESTRATOR.md",
+                "failure_pattern": title,
+                "rule": rule,
+                "baseline_score": round(float(router_acc), 4),
+                "candidate_score": BENCH_MIN_ROUTER_ACCURACY,
+                "heldout_delta": 0.0,
+                "evidence": {
+                    "source": "dreamstate",
+                    "signal": "benchmark_router",
+                    "fingerprint": fingerprint,
+                    "title": title,
+                    "date": date_str,
+                    "router_accuracy": float(router_acc),
+                    "threshold": BENCH_MIN_ROUTER_ACCURACY,
+                },
+            })
+
+        recall_at_5 = benchmark_summary.get("retrieval_recall_at_5")
+        if isinstance(recall_at_5, (int, float)) and recall_at_5 < BENCH_MIN_RECALL_AT_5:
+            fingerprint = "dreamstate:bench:retrieval_recall_at_5"
+            title = "Benchmark regression: retrieval Recall@5 below 90%"
+            rule = (
+                f"Anchor key domain terms in section headings and keep Markdown tables intact "
+                f"to lift hybrid retrieval Recall@5 ({float(recall_at_5):.1%}, target at least 90.0%)."
+            )
+            candidates.append({
+                "fingerprint": fingerprint,
+                "title": title,
+                "department": "research_intelligence",
+                "target_file": "AGENTS/departments/research-intelligence.md",
+                "failure_pattern": title,
+                "rule": rule,
+                "baseline_score": round(float(recall_at_5), 4),
+                "candidate_score": BENCH_MIN_RECALL_AT_5,
+                "heldout_delta": 0.0,
+                "evidence": {
+                    "source": "dreamstate",
+                    "signal": "benchmark_retrieval",
+                    "fingerprint": fingerprint,
+                    "title": title,
+                    "date": date_str,
+                    "retrieval_recall_at_5": float(recall_at_5),
+                    "threshold": BENCH_MIN_RECALL_AT_5,
+                },
+            })
+
+        unreachable = benchmark_summary.get("unreachable_services") or []
+        if unreachable:
+            svcs = sorted(str(s) for s in unreachable if str(s).strip())
+            if svcs:
+                fingerprint = f"dreamstate:bench:live_unreachable:{','.join(svcs)}"
+                title = f"Benchmark regression: unreachable live services ({', '.join(svcs)})"
+                rule = (
+                    f"Verify local service readiness and surface degraded dependency notes "
+                    f"clearly when {', '.join(svcs)} cannot be reached."
+                )
+                candidates.append({
+                    "fingerprint": fingerprint,
+                    "title": title,
+                    "department": "operations",
+                    "target_file": "AGENTS/departments/operations.md",
+                    "failure_pattern": title,
+                    "rule": rule,
+                    "baseline_score": 0.0,
+                    "candidate_score": 1.0,
+                    "heldout_delta": 0.0,
+                    "evidence": {
+                        "source": "dreamstate",
+                        "signal": "benchmark_live",
+                        "fingerprint": fingerprint,
+                        "title": title,
+                        "date": date_str,
+                        "unreachable_services": svcs,
+                    },
+                })
+
+    return candidates
+
+
+def _submit_self_improvement_proposals(
+    candidates: list[dict[str, Any]],
+    existing_pending: list[dict[str, Any]],
+    *,
+    max_create: int = MAX_PROPOSALS_PER_RUN,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Submit bounded, deduplicated pending proposals to `harness.store`.
+
+    Strictly enforces `change.self-improve-proposes` (never auto-accepts) and
+    `change.only-aaron-amends` (refuses any protected path before writing).
+    """
+    if not candidates:
+        return [], None
+
+    from harness import store as harness_store
+    from . import guard
+
+    seen_fingerprints: set[str] = set()
+    seen_titles: set[str] = set()
+    seen_target_rules: set[tuple[str, str]] = set()
+
+    for p in existing_pending:
+        if not isinstance(p, dict):
+            continue
+        ev = p.get("evidence") if isinstance(p.get("evidence"), dict) else {}
+        fp = _norm_dedup_key(ev.get("fingerprint"))
+        if fp:
+            seen_fingerprints.add(fp)
+        for t_val in (ev.get("title"), p.get("title"), p.get("failure_pattern")):
+            nt = _norm_dedup_key(t_val)
+            if nt:
+                seen_titles.add(nt)
+        tf = _norm_dedup_key(p.get("target_file"))
+        rl = _norm_dedup_key(p.get("rule"))
+        if tf and rl:
+            seen_target_rules.add((tf, rl))
+
+    created: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    for cand in candidates:
+        if len(created) >= max(0, int(max_create)):
+            break
+
+        fp = _norm_dedup_key(cand.get("fingerprint"))
+        nt = _norm_dedup_key(cand.get("title") or cand.get("failure_pattern"))
+        target_file = str(cand.get("target_file") or "").strip()
+        rule_text = str(cand.get("rule") or "").strip()
+        tr = (_norm_dedup_key(target_file), _norm_dedup_key(rule_text))
+
+        if (fp and fp in seen_fingerprints) or (nt and nt in seen_titles) or tr in seen_target_rules:
+            continue
+
+        refusal = guard.protected_path(target_file, harness_store.WIJERCO_PATH)
+        if refusal:
+            guard.record(
+                "change",
+                target_file,
+                "refused",
+                rule="change.only-aaron-amends",
+                actor="dreamstate",
+                detail={"why": refusal},
+            )
+            warnings.append(f"harness_proposal: refused protected target {target_file}")
+            continue
+
+        try:
+            pid = harness_store.add_proposal(
+                department=str(cand["department"]),
+                target_file=target_file,
+                failure_pattern=str(cand["failure_pattern"]),
+                rule=rule_text,
+                baseline_score=float(cand.get("baseline_score") or 0.0),
+                candidate_score=float(cand.get("candidate_score") or 0.0),
+                heldout_delta=float(cand.get("heldout_delta") or 0.0),
+                evidence=dict(cand.get("evidence") or {}),
+            )
+        except Exception as exc:
+            logger.warning("dreamstate harness_store.add_proposal failed: %s", exc)
+            warnings.append(f"harness_proposal: {str(exc)[:200]}")
+            continue
+
+        if fp:
+            seen_fingerprints.add(fp)
+        if nt:
+            seen_titles.add(nt)
+        seen_target_rules.add(tr)
+        created.append({
+            "id": pid,
+            "department": str(cand["department"]),
+            "target_file": target_file,
+            "failure_pattern": str(cand["failure_pattern"]),
+            "rule": rule_text,
+            "status": "pending",
+            "evidence": dict(cand.get("evidence") or {}),
+        })
+
+    warn_str = "; ".join(warnings)[:240] if warnings else None
+    return created, warn_str
 
 
 def _collect_recent_emails(rec_today: dict[str, Any], limit: int = 5) -> list[dict[str, Any]]:
@@ -795,6 +1314,8 @@ def render_markdown_brief(
         f"memory_promoted: {record['memory_promoted']}",
         f"pending_approvals: {record['pending_approvals']}",
         f"harness_proposals: {record['harness_proposals']}",
+        f"kb_misses_count: {int(record.get('kb_misses_count') or 0)}",
+        f"proposals_created: {int(record.get('proposals_created') or 0)}",
         f"due_today: {record['due_today']}",
         f"overdue: {record['overdue']}",
     ]
@@ -820,6 +1341,46 @@ def render_markdown_brief(
             "",
         ])
 
+    kb_misses_count = int(record.get("kb_misses_count") or 0)
+    proposals_created = int(record.get("proposals_created") or 0)
+    recurring_misses = list(record.get("kb_recurring_misses") or [])
+    bench = record.get("benchmark_summary") if isinstance(record.get("benchmark_summary"), dict) else None
+
+    signal_lines: list[str] = [
+        "## Self-Improvement Signals",
+        f"- Recent KB retrieval misses inspected: {kb_misses_count}",
+    ]
+    if recurring_misses:
+        sample_misses = ", ".join(
+            f"{m.get('label') or m.get('key')} ({m.get('count', 1)}x, min score {m.get('min_score', 0.0)})"
+            for m in recurring_misses[:3]
+            if isinstance(m, dict)
+        )
+        if sample_misses:
+            signal_lines.append(f"- Recurring or low-score KB gaps: {sample_misses}")
+    if bench is not None:
+        r_acc = bench.get("router_accuracy")
+        rec5 = bench.get("retrieval_recall_at_5")
+        mrr = bench.get("retrieval_mrr")
+        metric_bits: list[str] = [f"mode={bench.get('mode') or 'offline'}"]
+        if isinstance(r_acc, (int, float)):
+            metric_bits.append(f"router accuracy {float(r_acc):.1%}")
+        if isinstance(rec5, (int, float)):
+            metric_bits.append(f"Recall@5 {float(rec5):.1%}")
+        if isinstance(mrr, (int, float)):
+            metric_bits.append(f"MRR {float(mrr):.3f}")
+        signal_lines.append(f"- Latest benchmark snapshot: {', '.join(metric_bits)}")
+        regs = [str(x) for x in (bench.get("regressions") or []) if str(x).strip()]
+        if regs:
+            signal_lines.append(f"- Benchmark regressions detected: {'; '.join(regs)}")
+        else:
+            signal_lines.append("- Benchmark regressions detected: none.")
+    else:
+        signal_lines.append("- Latest benchmark snapshot: none recorded yet.")
+    signal_lines.append(
+        f"- Self-Harness proposals queued overnight: {proposals_created} (pending Aaron's review; never auto-applied)"
+    )
+
     lines.extend([
         "## Highlights",
         *[f"- {h}" for h in record.get("highlights") or []],
@@ -828,8 +1389,12 @@ def render_markdown_brief(
         f"- Verified facts promoted: {record['memory_promoted']}",
         f"- Governance approvals waiting: {record['pending_approvals']}",
         f"- Self-Harness proposals waiting: {record['harness_proposals']}",
+        f"- Recent KB retrieval misses: {kb_misses_count}",
+        f"- Self-Harness proposals created: {proposals_created}",
         f"- Due today: {record['due_today']}",
         f"- Overdue: {record['overdue']}",
+        "",
+        *signal_lines,
         "",
         "## Waiting on Aaron",
     ])
@@ -947,6 +1512,35 @@ async def run_dreamstate(
     if har_warn:
         warnings.append(har_warn)
 
+    kb_misses_count, recurring_misses, kb_warn = await asyncio.to_thread(_collect_kb_misses)
+    if kb_warn:
+        warnings.append(kb_warn)
+
+    benchmark_summary, bench_warn = await asyncio.to_thread(_collect_benchmark_snapshot)
+    if bench_warn:
+        warnings.append(bench_warn)
+
+    created_proposals: list[dict[str, Any]] = []
+    if not dry_run:
+        candidates = _build_self_improvement_candidates(
+            date_str=date_str,
+            kb_misses_count=kb_misses_count,
+            recurring_misses=recurring_misses,
+            benchmark_summary=benchmark_summary,
+        )
+        if candidates:
+            created_proposals, prop_warn = await asyncio.to_thread(
+                _submit_self_improvement_proposals,
+                candidates,
+                proposal_items,
+            )
+            if prop_warn:
+                warnings.append(prop_warn)
+            if created_proposals:
+                proposal_items = [*created_proposals, *proposal_items]
+
+    proposals_created_count = len(created_proposals)
+
     due_today_items, overdue_items, upcoming_items, meetings = _partition_commitments(
         rec_today, brief, ref_date, tz
     )
@@ -1021,6 +1615,11 @@ async def run_dreamstate(
         "memory_promoted": memory_promoted,
         "pending_approvals": pending_approvals_count,
         "harness_proposals": harness_proposals_count,
+        "kb_misses_count": kb_misses_count,
+        "kb_recurring_misses": recurring_misses,
+        "benchmark_summary": benchmark_summary,
+        "proposals_created": proposals_created_count,
+        "created_proposal_ids": [str(p["id"]) for p in created_proposals if p.get("id")],
         "due_today": due_today_count,
         "overdue": overdue_count,
         "note_path": "",
@@ -1080,6 +1679,8 @@ async def run_dreamstate(
                 "memory_promoted": run_record["memory_promoted"],
                 "pending_approvals": run_record["pending_approvals"],
                 "harness_proposals": run_record["harness_proposals"],
+                "kb_misses_count": run_record["kb_misses_count"],
+                "proposals_created": run_record["proposals_created"],
                 "due_today": run_record["due_today"],
                 "overdue": run_record["overdue"],
                 "narrative_model": run_record["narrative_model"],

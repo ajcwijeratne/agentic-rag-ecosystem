@@ -221,15 +221,237 @@ function TraceBars({ title, rows }) {
   );
 }
 
+const BENCH_LIVE_SERVICES = [
+  ["qdrant", "Qdrant"],
+  ["ollama", "Ollama"],
+  ["orchestrator", "Orchestrator"],
+  ["voice_service", "Voice"],
+];
+
+function EcosystemBenchmarkCard({
+  report,
+  loading,
+  running,
+  liveMode,
+  onToggleLive,
+  onRun,
+  error,
+}) {
+  const routerAcc =
+    typeof report?.router_accuracy === "number"
+      ? report.router_accuracy
+      : typeof report?.router?.accuracy === "number"
+        ? report.router.accuracy
+        : null;
+  const recallAt5 =
+    typeof report?.retrieval_recall_at_5 === "number"
+      ? report.retrieval_recall_at_5
+      : typeof report?.retrieval?.recall_at_5 === "number"
+        ? report.retrieval.recall_at_5
+        : null;
+  const mrr =
+    typeof report?.retrieval_mrr === "number"
+      ? report.retrieval_mrr
+      : typeof report?.retrieval?.mrr === "number"
+        ? report.retrieval.mrr
+        : null;
+  const liveBlock = report && typeof report.live === "object" ? report.live : null;
+  const stampText = report?.timestamp
+    ? (() => {
+        const d = new Date(report.timestamp);
+        return Number.isNaN(d.getTime())
+          ? String(report.timestamp)
+          : d.toLocaleString("en-AU", {
+              day: "numeric",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+            });
+      })()
+    : "";
+
+  return (
+    <div className="card" style={{ marginTop: 16 }} aria-label="Ecosystem Benchmark">
+      <div
+        className="sec-h"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 12,
+          flexWrap: "wrap",
+        }}
+      >
+        <div>
+          <span className="t">Ecosystem Benchmark</span>
+          <span className="mini" style={{ marginLeft: 10 }}>
+            {report
+              ? `${report.mode || "offline"} · ${stampText}${
+                  report.elapsed_ms ? ` · ${fmtMs(Math.round(report.elapsed_ms))}` : ""
+                }`
+              : loading
+                ? "Loading latest snapshot..."
+                : "No snapshot saved yet"}
+          </span>
+        </div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: 12,
+              color: "var(--muted)",
+              cursor: running ? "default" : "pointer",
+              userSelect: "none",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={liveMode}
+              disabled={running}
+              onChange={(e) => onToggleLive(e.target.checked)}
+            />
+            Live probes
+          </label>
+          <button
+            type="button"
+            onClick={onRun}
+            disabled={running}
+            style={{
+              background: running ? "var(--bg3)" : "var(--pine)",
+              border: "none",
+              color: "#fff",
+              borderRadius: 9,
+              padding: "8px 14px",
+              fontSize: 12.5,
+              fontWeight: 600,
+              cursor: running ? "default" : "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {running ? "Running benchmark..." : "Run Benchmark"}
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          style={{
+            marginTop: 10,
+            padding: "8px 11px",
+            borderRadius: 8,
+            border: "1px solid rgba(255,107,114,.35)",
+            background: "rgba(255,107,114,.12)",
+            color: "#ffb4b8",
+            fontSize: 12,
+          }}
+        >
+          {error}
+        </div>
+      )}
+
+      {!report ? (
+        <div className="mini" style={{ marginTop: 8 }}>
+          {loading
+            ? "Checking logs/bench_latest.json..."
+            : "Run the unified ecosystem benchmark to measure router accuracy, hybrid retrieval Recall@5 / MRR, and live service health."}
+        </div>
+      ) : (
+        <>
+          <div className="grid-3" style={{ marginTop: 12 }}>
+            <MiniStat
+              label={`Router accuracy (${report.router?.correct ?? 0}/${report.router?.total ?? 0})`}
+              value={routerAcc !== null ? `${(routerAcc * 100).toFixed(1)}%` : "—"}
+            />
+            <MiniStat
+              label={`Hybrid Recall@5 (${report.retrieval?.queries_total ?? 0} queries)`}
+              value={recallAt5 !== null ? `${(recallAt5 * 100).toFixed(1)}%` : "—"}
+            />
+            <MiniStat
+              label="Retrieval MRR"
+              value={mrr !== null ? mrr.toFixed(3) : "—"}
+            />
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              gap: 8,
+              flexWrap: "wrap",
+              alignItems: "center",
+              marginTop: 12,
+            }}
+            aria-label="Benchmark service status chips"
+          >
+            <span
+              className={
+                "stag " +
+                (routerAcc !== null && routerAcc >= 0.9 ? "st-good" : "st-warn")
+              }
+            >
+              Router {routerAcc !== null && routerAcc >= 0.9 ? "≥90%" : "<90%"}
+            </span>
+            <span
+              className={
+                "stag " +
+                (recallAt5 !== null && recallAt5 >= 0.9 ? "st-good" : "st-warn")
+              }
+            >
+              Recall@5 {recallAt5 !== null && recallAt5 >= 0.9 ? "≥90%" : "<90%"}
+            </span>
+            {BENCH_LIVE_SERVICES.map(([svcKey, svcLabel]) => {
+              const svc = liveBlock ? liveBlock[svcKey] : null;
+              const probed = Boolean(svc && typeof svc === "object" && "reachable" in svc);
+              const ok = probed && Boolean(svc.reachable);
+              const ms =
+                probed && typeof svc.latency_ms === "number"
+                  ? ` ${Math.round(svc.latency_ms)}ms`
+                  : "";
+              const cls = !probed ? "st-mute" : ok ? "st-good" : "st-fail";
+              const stateText = !probed ? "not probed" : ok ? `online${ms}` : "unreachable";
+              return (
+                <span key={svcKey} className={"stag " + cls}>
+                  {svcLabel}: {stateText}
+                </span>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function QualityView() {
   const [data, setData] = useState(null);
   const [queue, setQueue] = useState([]);
   const [running, setRunning] = useState(false);
+  const [benchReport, setBenchReport] = useState(null);
+  const [benchLoading, setBenchLoading] = useState(true);
+  const [benchRunning, setBenchRunning] = useState(false);
+  const [benchLive, setBenchLive] = useState(true);
+  const [benchErr, setBenchErr] = useState("");
   const [selectedRun, setSelectedRun] = useState(null);
   const [caseFilter, setCaseFilter] = useState("failed");
   const [savingCase, setSavingCase] = useState("");
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");
+
+  const loadBenchmark = () =>
+    window
+      .fetch(`${API}/ops/benchmark/latest`, { skipAuthPrompt: true })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.report) {
+          setBenchReport(d.report);
+        }
+        setBenchLoading(false);
+      })
+      .catch(() => {
+        setBenchLoading(false);
+      });
 
   const load = () =>
     window
@@ -254,7 +476,46 @@ export function QualityView() {
   useEffect(() => {
     load();
     loadQueue();
+    loadBenchmark();
   }, []);
+
+  const runEcosystemBenchmark = async () => {
+    if (benchRunning) return;
+    setBenchRunning(true);
+    setBenchErr("");
+    setToast("");
+    try {
+      const r = await window.fetch(`${API}/ops/benchmark`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ live: benchLive }),
+      });
+      let payload = null;
+      try {
+        payload = await r.json();
+      } catch {
+        payload = null;
+      }
+      if (!r.ok) {
+        const detail =
+          (payload && (payload.detail || payload.error)) ||
+          (r.status === 403
+            ? "Operator or admin API key required to run benchmarks."
+            : `Benchmark failed (HTTP ${r.status})`);
+        throw new Error(detail);
+      }
+      if (payload && payload.report) {
+        setBenchReport(payload.report);
+      } else {
+        await loadBenchmark();
+      }
+      setToast("Ecosystem benchmark complete and saved to logs/bench_latest.json.");
+    } catch (e) {
+      setBenchErr(e.message || "Benchmark run failed");
+    } finally {
+      setBenchRunning(false);
+    }
+  };
 
   const runBaseline = async () => {
     setRunning(true);
@@ -543,6 +804,16 @@ export function QualityView() {
             </div>
           ))}
         </div>
+
+        <EcosystemBenchmarkCard
+          report={benchReport}
+          loading={benchLoading}
+          running={benchRunning}
+          liveMode={benchLive}
+          onToggleLive={setBenchLive}
+          onRun={runEcosystemBenchmark}
+          error={benchErr}
+        />
 
         <QualityWorkQueue
           items={queue}

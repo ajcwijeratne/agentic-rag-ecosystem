@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from common.rbac import require_role, role_for_request
@@ -14,6 +18,39 @@ from common.security import require_admin
 from ..state import AgentState
 
 router = APIRouter()
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_BENCH_LATEST_PATH = _REPO_ROOT / "logs" / "bench_latest.json"
+BENCH_LATEST_PATH = Path(os.getenv("BENCH_LATEST_PATH", str(_DEFAULT_BENCH_LATEST_PATH)))
+
+
+def _resolve_bench_latest_path() -> Path:
+    if BENCH_LATEST_PATH != _DEFAULT_BENCH_LATEST_PATH:
+        return Path(BENCH_LATEST_PATH)
+    env = os.getenv("BENCH_LATEST_PATH", "").strip()
+    return Path(env) if env else Path(BENCH_LATEST_PATH)
+
+
+def _atomic_write_json(target: Path, payload: dict[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=target.name + ".",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, target)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def _main():
@@ -125,6 +162,10 @@ class HarnessRunRequest(BaseModel):
     departments: list[str] | None = None
 
 
+class BenchmarkRunRequest(BaseModel):
+    live: bool = False
+
+
 class N8nCallRequest(BaseModel):
     name: str
     arguments: dict = Field(default_factory=dict)
@@ -203,6 +244,37 @@ async def ops_monthly_review():
     from orchestrator import review
 
     return review.run_monthly_review()
+
+
+@router.get("/ops/benchmark/latest", dependencies=[Depends(require_role("operator"))])
+async def ops_benchmark_latest() -> dict[str, Any]:
+    path = _resolve_bench_latest_path()
+    if not path.is_file():
+        return {"ok": True, "report": None}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {"ok": True, "report": None}
+    return {"ok": True, "report": data if isinstance(data, dict) else None}
+
+
+@router.post("/ops/benchmark", dependencies=[Depends(require_role("operator"))])
+async def ops_benchmark_run(
+    body: BenchmarkRunRequest | None = Body(default=None),
+) -> dict[str, Any]:
+    from scripts import bench_ecosystem
+
+    req = body or BenchmarkRunRequest()
+    report = await asyncio.to_thread(bench_ecosystem.run_benchmarks, live=bool(req.live))
+    target = _resolve_bench_latest_path()
+    await asyncio.to_thread(_atomic_write_json, target, report)
+    try:
+        from .. import event_bus
+
+        event_bus.publish("benchmark", report)
+    except Exception:
+        pass
+    return {"ok": True, "report": report}
 
 
 @router.get("/traces")

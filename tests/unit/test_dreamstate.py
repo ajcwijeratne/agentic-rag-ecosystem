@@ -26,7 +26,15 @@ from orchestrator import daemon, dreamstate, governance, guard, operating, recor
 def dreamstate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data_dir = tmp_path / "data"
     vault_dir = tmp_path / "vault"
+    wijerco_dir = tmp_path / "wijerco"
     vault_dir.mkdir(parents=True, exist_ok=True)
+    (wijerco_dir / "AGENTS" / "departments").mkdir(parents=True, exist_ok=True)
+    for rel_agent in (
+        "AGENTS/ORCHESTRATOR.md",
+        "AGENTS/departments/research-intelligence.md",
+        "AGENTS/departments/operations.md",
+    ):
+        (wijerco_dir / rel_agent).write_text(f"# {rel_agent}\n", encoding="utf-8")
 
     monkeypatch.setenv("DREAMSTATE_DATA_DIR", str(data_dir))
     monkeypatch.setenv("DREAMSTATE_TZ", "Australia/Melbourne")
@@ -35,10 +43,16 @@ def dreamstate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("LEDGER_DB_PATH", str(data_dir / "ledger.db"))
     monkeypatch.setenv("MEDIA_DB_PATH", str(data_dir / "media.db"))
     monkeypatch.setenv("HARNESS_DB_PATH", str(data_dir / "harness.db"))
+    monkeypatch.setenv("KB_MISS_LOG", str(data_dir / "kb_misses.jsonl"))
+    monkeypatch.setenv("BENCH_LATEST_PATH", str(tmp_path / "logs" / "bench_latest.json"))
     monkeypatch.setenv("RECORDS_DB_PATH", str(data_dir / "records.db"))
     monkeypatch.setenv("DAEMON_STATE_PATH", str(data_dir / "daemon_state.json"))
 
     monkeypatch.setattr(dreamstate, "DATA_DIR", data_dir)
+    monkeypatch.setattr(dreamstate, "BENCH_LATEST_PATH", tmp_path / "logs" / "bench_latest.json")
+    monkeypatch.setattr(harness_store, "_DB_PATH", data_dir / "harness.db")
+    monkeypatch.setattr(harness_store, "WIJERCO_PATH", wijerco_dir)
+    monkeypatch.setattr(harness_store, "_BACKUP_DIR", data_dir / "harness_backups")
     monkeypatch.setattr(daemon, "STATE_PATH", data_dir / "daemon_state.json")
     monkeypatch.setattr(daemon, "LOG_PATH", tmp_path / "logs" / "daemon.jsonl")
     monkeypatch.setattr(daemon, "HEARTBEAT_PATH", tmp_path / "logs" / "heartbeat")
@@ -928,5 +942,210 @@ def test_dreamstate_card_ui_bundle_includes_narrative_and_telegram_delivery():
     ):
         assert token in card_src, f"missing {token!r} in DreamstateCard.jsx"
         assert token in bundle_js, f"missing {token!r} in rebuilt command_centre.bundle.js"
+
+
+# ---------------------------------------------------------------------------
+# Dreamstate <-> Self-Harness Closed Loop (kb_misses.jsonl + bench_latest.json)
+# ---------------------------------------------------------------------------
+
+
+def test_dreamstate_self_improvement_loop_creates_deduplicated_pending_proposals_and_respects_dry_run(
+    dreamstate_env, monkeypatch
+):
+    _install_standard_mocks(monkeypatch, dreamstate_env["local_date"])
+    # Restore real SQLite harness_store functions so we test real proposal persistence & deduplication
+    importlib.reload(harness_store)
+    data_dir = dreamstate_env["data_dir"]
+    vault_dir = dreamstate_env["vault_dir"]
+    wijerco_dir = dreamstate_env["tmp"] / "wijerco"
+    monkeypatch.setattr(harness_store, "_DB_PATH", data_dir / "harness.db")
+    monkeypatch.setattr(harness_store, "WIJERCO_PATH", wijerco_dir)
+    monkeypatch.setattr(harness_store, "_BACKUP_DIR", data_dir / "harness_backups")
+
+    # Never allow accept_proposal to be called automatically (change.self-improve-proposes)
+    def forbidden_accept(*args, **kwargs):
+        raise AssertionError("Dreamstate must NEVER auto-accept a Self-Harness proposal!")
+
+    monkeypatch.setattr(harness_store, "accept_proposal", forbidden_accept)
+
+    # 1. Seed data/kb_misses.jsonl with recurring misses & low scores
+    misses_path = data_dir / "kb_misses.jsonl"
+    misses_path.parent.mkdir(parents=True, exist_ok=True)
+    miss_rows = [
+        {
+            "ts": "2026-12-20T12:00:00+00:00",
+            "query": "Charles Sturt third-party delivery equivalence",
+            "collection": "wijerco_knowledge",
+            "dense_top": 0.34,
+            "dense_hits": 1,
+            "sparse_hits": 0,
+        },
+        {
+            "ts": "2026-12-20T13:10:00+00:00",
+            "query": "Charles Sturt third-party delivery equivalence",
+            "collection": "wijerco_knowledge",
+            "dense_top": 0.31,
+            "dense_hits": 1,
+            "sparse_hits": 0,
+        },
+        {
+            "ts": "2026-12-20T14:20:00+00:00",
+            "query": "Sessional academic workload tariff 2027",
+            "collection": "obsidian_vault",
+            "dense_top": 0.18,
+            "dense_hits": 0,
+            "sparse_hits": 0,
+        },
+    ]
+    misses_path.write_text(
+        "\n".join(json.dumps(r) for r in miss_rows) + "\n",
+        encoding="utf-8",
+    )
+
+    # 2. Seed logs/bench_latest.json with router & live-service regressions
+    bench_path = dreamstate_env["tmp"] / "logs" / "bench_latest.json"
+    bench_path.parent.mkdir(parents=True, exist_ok=True)
+    bench_snapshot = {
+        "timestamp": "2026-12-20T17:45:00+00:00",
+        "mode": "live",
+        "elapsed_ms": 84.2,
+        "router_accuracy": 0.84,
+        "retrieval_recall_at_5": 0.95,
+        "retrieval_mrr": 0.92,
+        "asr_script_ready": True,
+        "live": {
+            "qdrant": {"reachable": False, "status_code": None, "latency_ms": 3.1},
+            "ollama": {"reachable": True, "status_code": 200, "latency_ms": 5.4},
+            "orchestrator": {"reachable": True, "status_code": 200, "latency_ms": 2.0},
+            "voice_service": {"reachable": True, "status_code": 200, "latency_ms": 2.6},
+        },
+    }
+    bench_path.write_text(json.dumps(bench_snapshot, indent=2), encoding="utf-8")
+
+    # 3. dry_run=True inspects signals cleanly without writing any proposals
+    dry = asyncio.run(dreamstate.run_dreamstate(dry_run=True, vault_root=vault_dir))
+    assert dry["status"] == "dry_run"
+    assert dry["kb_misses_count"] == 3
+    assert dry["benchmark_summary"] is not None
+    assert dry["benchmark_summary"]["router_accuracy"] == 0.84
+    assert dry["benchmark_summary"]["unreachable_services"] == ["qdrant"]
+    assert len(dry["benchmark_summary"]["regressions"]) == 2
+    assert dry["proposals_created"] == 0
+    assert harness_store.list_proposals(status="pending") == []
+
+    # 4. Live run queues bounded pending proposals (1 KB miss + 2 benchmark regressions = 3)
+    run1 = asyncio.run(dreamstate.run_dreamstate(dry_run=False, vault_root=vault_dir))
+    assert run1["status"] == "ok"
+    assert run1["kb_misses_count"] == 3
+    assert run1["proposals_created"] == 3
+    assert run1["harness_proposals"] == 3
+    assert len(run1["created_proposal_ids"]) == 3
+
+    pending = harness_store.list_proposals(status="pending")
+    assert len(pending) == 3
+    for prop in pending:
+        assert prop["status"] == "pending"
+        assert guard.protected_path(prop["target_file"], wijerco_dir) is None
+        assert "—" not in prop["rule"]
+        # Target file on disk remains untouched until Aaron explicitly accepts
+        target_on_disk = wijerco_dir / prop["target_file"]
+        assert target_on_disk.read_text(encoding="utf-8") == f"# {prop['target_file']}\n"
+
+    # Markdown brief includes ## Self-Improvement Signals with misses, benchmark, and proposals
+    md_text = (vault_dir / run1["note_path"]).read_text(encoding="utf-8")
+    assert "## Self-Improvement Signals" in md_text
+    assert "Recent KB retrieval misses inspected: 3" in md_text
+    assert "router accuracy 84.0%" in md_text
+    assert "unreachable live services (qdrant)" in md_text
+    assert "Self-Harness proposals queued overnight: 3" in md_text
+    assert "—" not in md_text
+
+    # 5. Re-running with identical misses & benchmark snapshot deduplicates against pending queue
+    run2 = asyncio.run(dreamstate.run_dreamstate(dry_run=False, vault_root=vault_dir))
+    assert run2["proposals_created"] == 0
+    assert run2["harness_proposals"] == 3
+    assert len(harness_store.list_proposals(status="pending")) == 3
+
+
+def test_dreamstate_self_improvement_skips_healthy_signals_and_refuses_protected_paths(
+    dreamstate_env, monkeypatch
+):
+    _install_standard_mocks(monkeypatch, dreamstate_env["local_date"])
+    importlib.reload(harness_store)
+    data_dir = dreamstate_env["data_dir"]
+    wijerco_dir = dreamstate_env["tmp"] / "wijerco"
+    monkeypatch.setattr(harness_store, "_DB_PATH", data_dir / "harness.db")
+    monkeypatch.setattr(harness_store, "WIJERCO_PATH", wijerco_dir)
+
+    # Single borderline miss (count=1, dense_top=0.42 >= 0.30) + healthy benchmark -> 0 proposals
+    misses_path = data_dir / "kb_misses.jsonl"
+    misses_path.parent.mkdir(parents=True, exist_ok=True)
+    misses_path.write_text(
+        json.dumps({
+            "ts": "2026-12-20T12:00:00+00:00",
+            "query": "One-off exploratory query",
+            "collection": "obsidian_vault",
+            "dense_top": 0.42,
+            "dense_hits": 2,
+            "sparse_hits": 1,
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+
+    bench_path = dreamstate_env["tmp"] / "logs" / "bench_latest.json"
+    bench_path.parent.mkdir(parents=True, exist_ok=True)
+    bench_path.write_text(
+        json.dumps({
+            "timestamp": "2026-12-20T17:50:00+00:00",
+            "mode": "offline",
+            "router_accuracy": 0.96,
+            "retrieval_recall_at_5": 1.0,
+            "retrieval_mrr": 1.0,
+            "asr_script_ready": True,
+            "live": None,
+        }),
+        encoding="utf-8",
+    )
+
+    run = asyncio.run(dreamstate.run_dreamstate(dry_run=False, vault_root=dreamstate_env["vault_dir"]))
+    assert run["kb_misses_count"] == 1
+    assert run["benchmark_summary"]["regressions"] == []
+    assert run["proposals_created"] == 0
+    assert harness_store.list_proposals(status="pending") == []
+
+    # Direct check on _submit_self_improvement_proposals: protected targets are refused (change.only-aaron-amends)
+    bad_candidates = [
+        {
+            "fingerprint": "dreamstate:bad:constitution",
+            "title": "Attempt constitution edit",
+            "department": "operations",
+            "target_file": "constitution/rules.yaml",
+            "failure_pattern": "Attempt constitution edit",
+            "rule": "Never allowed.",
+            "baseline_score": 0.5,
+            "candidate_score": 0.8,
+            "heldout_delta": 0.0,
+            "evidence": {"fingerprint": "dreamstate:bad:constitution"},
+        },
+        {
+            "fingerprint": "dreamstate:bad:guard",
+            "title": "Attempt guard edit",
+            "department": "operations",
+            "target_file": "../orchestrator/guard.py",
+            "failure_pattern": "Attempt guard edit",
+            "rule": "Never allowed.",
+            "baseline_score": 0.5,
+            "candidate_score": 0.8,
+            "heldout_delta": 0.0,
+            "evidence": {"fingerprint": "dreamstate:bad:guard"},
+        },
+    ]
+    created, warn = dreamstate._submit_self_improvement_proposals(bad_candidates, [])
+    assert created == []
+    assert warn is not None and "refused protected target" in warn
+    assert harness_store.list_proposals(status="pending") == []
+    refused_events = guard.events(kind="change", rule="change.only-aaron-amends", limit=5)
+    assert len(refused_events) >= 2
 
 
