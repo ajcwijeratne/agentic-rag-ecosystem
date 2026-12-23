@@ -19,7 +19,7 @@ import mimetypes as _mimetypes
 from pathlib import Path as _Path
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse as _RedirectResponse
 from fastapi.staticfiles import StaticFiles as _StaticFiles
