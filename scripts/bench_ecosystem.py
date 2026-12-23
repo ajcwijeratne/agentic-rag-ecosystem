@@ -656,7 +656,7 @@ def bench_live() -> dict[str, Any]:
     t0 = time.perf_counter()
     qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333").rstrip("/")
     orch_url = os.getenv("ORCHESTRATOR_URL", "http://localhost:8000").rstrip("/")
-    voice_url = os.getenv("VOICE_SERVICE_URL", "http://localhost:8008").rstrip("/")
+    voice_url = os.getenv("VOICE_SERVICE_URL", "http://localhost:8009").rstrip("/")
     embed_url = os.getenv("EMBED_URL", "http://localhost:11434/api/embeddings")
     parsed = urlparse(embed_url)
     ollama_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else "http://localhost:11434"
