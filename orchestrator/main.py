@@ -150,11 +150,14 @@ for _router in (
 _mimetypes.add_type("application/manifest+json", ".webmanifest")
 _UI_DIR = _Path(__file__).resolve().parent.parent / "ui"
 if _UI_DIR.is_dir():
-    app.mount("/app", _StaticFiles(directory=str(_UI_DIR), html=True), name="command-centre")
-
     @app.get("/", include_in_schema=False)
-    def _serve_root():
-        return _RedirectResponse(url="/app/command_centre.html")
+    @app.get("/app", include_in_schema=False)
+    @app.get("/app/", include_in_schema=False)
+    def _serve_root(request: Request):
+        qs = f"?{request.url.query}" if request.url.query else ""
+        return _RedirectResponse(url=f"/app/command_centre.html{qs}")
+
+    app.mount("/app", _StaticFiles(directory=str(_UI_DIR), html=True), name="command-centre")
 
 
 app.include_router(build_api_router())

@@ -13,7 +13,8 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from common.security import audit_log, require_admin
+from common.rbac import require_role
+from common.security import audit_log
 from .vault import SEED_KB_SOURCES, _dash
 
 router = APIRouter(tags=["dashboard"])
@@ -243,7 +244,7 @@ async def kb_source(name: str, collection: str = "") -> dict[str, Any]:
     return {"name": name, "files": out, "count": len(out)}
 
 
-@router.post("/kb/reindex", dependencies=[Depends(require_admin)])
+@router.post("/kb/reindex", dependencies=[Depends(require_role("operator"))])
 async def kb_reindex(req: KBReindexRequest) -> dict[str, Any]:
     if req.target not in ("vault", "wijerco"):
         raise HTTPException(status_code=400, detail="target must be 'vault' or 'wijerco'")
@@ -279,7 +280,7 @@ async def _kb_collection_exists(name: str) -> bool:
         return False
 
 
-@router.post("/kb/quality/run", dependencies=[Depends(require_admin)])
+@router.post("/kb/quality/run", dependencies=[Depends(require_role("operator"))])
 async def kb_quality_run() -> dict[str, Any]:
     from harness.recall_set import RECALL_CASES
     from rag.retriever import search as rag_search
