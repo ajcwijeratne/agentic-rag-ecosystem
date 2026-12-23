@@ -18,7 +18,9 @@ jobs:
         with:
           node-version: "20"
           cache: "npm"
-          cache-dependency-path: my-video/package-lock.json
+          cache-dependency-path: |
+            ui/package-lock.json
+            my-video/package-lock.json
 
       - name: Install Python dependencies
         run: |
@@ -52,6 +54,15 @@ jobs:
         run: |
           pip install ruff
           ruff check --select E9,F63,F7,F82 .
+
+      - name: Build Command Centre UI bundle
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Command Centre UI smoke check
+        run: node scripts/ui_smoke_check.mjs
 
       - name: Unit tests
         env:
