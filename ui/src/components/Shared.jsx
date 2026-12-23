@@ -55,11 +55,11 @@ export function Stamp({ at, label }) {
 
 export function ViewHead({ eyebrow, title, lede }) {
   return (
-    <>
+    <div className="view-head" style={{ minWidth: 0, flex: "1 1 300px" }}>
       <div className="eyebrow">{eyebrow}</div>
       <h1 className="view-title">{title}</h1>
       {lede && <p className="view-lede">{lede}</p>}
-    </>
+    </div>
   );
 }
 

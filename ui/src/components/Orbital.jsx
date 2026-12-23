@@ -172,8 +172,9 @@ export function ApxOrbital({ setView, statuses, hoverName, setHoverName }) {
     let coreR = 0;
     const geom = (n) => {
       const push = 1 + 0.3 * grow;
-      const rx = (n.ring === 1 ? R * 0.26 : R * 0.415) * push;
-      const ry = (n.ring === 1 ? R * 0.12 : R * 0.2) * push;
+      const maxOuterRx = Math.max(80, cx - 84);
+      const rx = Math.min((n.ring === 1 ? R * 0.25 : R * 0.37) * push, maxOuterRx);
+      const ry = (n.ring === 1 ? R * 0.12 : R * 0.19) * push;
       return {
         x: cx + Math.cos(n.angle) * rx,
         y: cy + Math.sin(n.angle) * ry,

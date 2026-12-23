@@ -38,7 +38,7 @@ TASK_SIGNALS: dict[str, list[str]] = {
     "code": [
         "write code", "debug", "python", "javascript", "typescript", "function",
         "class", "script", "refactor", "stack trace", "traceback", "implement",
-        "algorithm", "api endpoint", "sql", "bash", "shell script",
+        "algorithm", "api endpoint", "endpoint", "sql", "bash", "shell script",
         "unit test", "regex", "compile", "exception",
     ],
     "reasoning": [
@@ -49,7 +49,7 @@ TASK_SIGNALS: dict[str, list[str]] = {
         "argue", "critique", "justify", "figure out", "work out",
         "make sense of", "does the evidence", "supported by", "how likely",
         "implications", "first principles", "deep dive",
-        "benchmark", "the claim",
+        "benchmark", "the claim", "review this",
     ],
     "advisory": [
         "strategy", "recommend", "advice", "advise", "plan", "propose",
@@ -59,7 +59,8 @@ TASK_SIGNALS: dict[str, list[str]] = {
         "design a", "design an", "design the", "redesign", "set up",
     ],
     "creative": [
-        "write a", "write an", "write the", "draft", "compose", "creative",
+        "write a", "write an", "write the", "write guidance", "write up",
+        "draft", "compose", "creative", "one-page",
         "blog post", "email", "newsletter", "cover letter", "press release",
         "position description", "job ad", "abstract", "acknowledgement",
         "social media", "caption", "headline", "copy for", "wording",
@@ -82,7 +83,8 @@ TASK_SIGNALS: dict[str, list[str]] = {
         "is this", "are these", "does this", "classify", "categorise",
         "categorize", "yes or no", "true or false", "which of", "which of these",
         "label", "detect", "tag", "triage",
-        "eligible", "qualify", "compliant", "meets the", "equivalent", "valid",
+        "eligible", "qualify", "compliant", "meets the", "meet the", "equivalent", "valid",
+        "verify whether", "check whether", "can we", "permitted",
         "rank these", "sort these", "prioritise these",
     ],
 }
