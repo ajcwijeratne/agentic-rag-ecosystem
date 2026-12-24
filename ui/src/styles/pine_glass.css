@@ -143,3 +143,10 @@ h1, h2, h3, .display, .serif { font-family: var(--font-display); font-weight: 60
 .td-cap { border-radius: 999px; padding-left: 16px; }
 .td-cap button { border-radius: 999px; }
 :root[data-theme="light"] .td-cap button { color: #fffdf8; }
+
+/* Primary buttons: dark label on the lighter dark-theme accent */
+:root[data-theme="dark"] .content-tab.active,
+:root[data-theme="dark"] .doc-btn.primary,
+:root[data-theme="dark"] .content-save,
+:root[data-theme="dark"] .docpv th { color: #06180f; }
+.adv-toggle { color: var(--muted); }

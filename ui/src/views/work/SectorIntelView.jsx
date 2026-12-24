@@ -610,7 +610,7 @@ function SIProfile({ data, idx, instId, setInstId, year, onToast }) {
             marginTop: 14,
             borderColor: "rgba(255,107,114,.35)",
             background: "rgba(255,107,114,.12)",
-            color: "#ffb4b8",
+            color: "var(--coral)",
             fontSize: 13,
           }}
         >

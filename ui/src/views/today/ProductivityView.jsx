@@ -196,7 +196,7 @@ function DeepWork() {
             cy="52"
             r={R}
             fill="none"
-            stroke="rgba(255,255,255,.12)"
+            stroke="var(--line-strong)"
             strokeWidth="6"
           />
           <circle
@@ -221,7 +221,7 @@ function DeepWork() {
             justifyContent: "center",
           }}
         >
-          <span className="serif" style={{ fontSize: 25, fontWeight: 500, color: "#fff" }}>
+          <span className="serif" style={{ fontSize: 25, fontWeight: 500, color: "var(--ink)" }}>
             {m}:{s}
           </span>
         </div>
@@ -232,7 +232,7 @@ function DeepWork() {
         </div>
         <div
           className="serif"
-          style={{ fontSize: 20, fontWeight: 500, color: "#fff", margin: "2px 0 11px" }}
+          style={{ fontSize: 20, fontWeight: 500, color: "var(--ink)", margin: "2px 0 11px" }}
         >
           Deep work
         </div>
@@ -244,11 +244,11 @@ function DeepWork() {
                 width: 24,
                 height: 5,
                 borderRadius: 3,
-                background: i < done ? "var(--gold-soft)" : "rgba(255,255,255,.16)",
+                background: i < done ? "var(--gold-soft)" : "var(--line-strong)",
               }}
             />
           ))}
-          <span className="mini" style={{ color: "#8fa89b", marginLeft: 6 }}>
+          <span className="mini" style={{ color: "var(--muted-2)", marginLeft: 6 }}>
             Session {Math.min(done + 1, 4)} of 4
           </span>
         </div>
@@ -276,9 +276,9 @@ function DeepWork() {
               setLeft(TOTAL);
             }}
             style={{
-              background: "rgba(255,255,255,.08)",
-              border: "1px solid rgba(255,255,255,.14)",
-              color: "#dfe7e1",
+              background: "var(--surface-2)",
+              border: "1px solid var(--line-strong)",
+              color: "var(--ink)",
               borderRadius: 8,
               padding: "6px 14px",
               fontSize: 13,

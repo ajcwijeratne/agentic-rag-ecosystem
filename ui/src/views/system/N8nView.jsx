@@ -101,7 +101,7 @@ export function N8nView() {
             style={{
               background: "#ef444422",
               border: "1px solid #ef444444",
-              color: "#fca5a5",
+              color: "var(--coral)",
               borderRadius: 10,
               padding: 14,
               fontSize: 13,
