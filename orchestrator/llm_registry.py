@@ -107,13 +107,14 @@ class ModelSpec:
 # MODEL CATALOG
 # ─────────────────────────────────────────────────────────────────────────────
 #
-# Pricing source: each provider's public pricing page, checked 29 Nov 2026.
+# Pricing source: each provider's public pricing page, checked 24 Dec 2026.
 # Prices are USD per 1M tokens. Update when providers change rates.
 #   Anthropic  platform.claude.com/docs/en/about-claude/pricing
 #   Google     ai.google.dev/gemini-api/docs/pricing
 #   DeepSeek   api-docs.deepseek.com/quick_start/pricing (peak rates used;
 #              off-peak is half: outside 01-04 and 06-10 UTC on weekdays)
-#   OpenAI     GPT-4o and GPT-4o mini shut down on 14 Jan 2027 (OpenAI
+#   OpenAI     developers.openai.com/api/docs/pricing (GPT-6 family added 24 Dec
+#              2026). GPT-4o and GPT-4o mini shut down on 14 Jan 2027 (OpenAI
 #              deprecations page); gpt-4.1 / gpt-4.1-mini are current, while
 #              openai/gpt-4o and openai/gpt-4o-mini remain as backwards-compat
 #              aliases routed to gpt-4.1 / gpt-4.1-mini.
@@ -261,6 +262,103 @@ MODELS: dict[str, ModelSpec] = {
         capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context", "fast"},
         requires_env      = "GOOGLE_API_KEY",
     ),
+    "anthropic/claude-sonnet-5-6": ModelSpec(
+        model_id          = "claude-sonnet-5-6",
+        provider          = "anthropic",
+        tier              = 2,
+        label             = "Claude Sonnet 5.6",
+        cost_input_per_m  = 2.00,
+        cost_output_per_m = 10.00,
+        context_window    = 1_000_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
+        requires_env      = "ANTHROPIC_API_KEY",
+    ),
+    "google/gemini-3.8-flash": ModelSpec(
+        model_id          = "gemini-3.8-flash",
+        provider          = "google",
+        tier              = 2,
+        label             = "Gemini 3.8 Flash",
+        cost_input_per_m  = 0.75,
+        cost_output_per_m = 3.75,
+        price_after       = ("2027-01-01", 1.50, 7.50),
+        context_window    = 1_000_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context", "fast"},
+        requires_env      = "GOOGLE_API_KEY",
+    ),
+    "google/gemini-3.5-flash-lite": ModelSpec(
+        model_id          = "gemini-3.5-flash-lite",
+        provider          = "google",
+        tier              = 1,
+        label             = "Gemini 3.5 Flash-Lite",
+        cost_input_per_m  = 0.30,
+        cost_output_per_m = 2.50,
+        context_window    = 1_000_000,
+        max_output        = 8_192,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "creative", "reasoning", "long_context", "fast"},
+        requires_env      = "GOOGLE_API_KEY",
+    ),
+    "google/gemini-4-neon": ModelSpec(
+        model_id          = "gemini-4-neon",
+        provider          = "google",
+        tier              = 2,
+        label             = "Gemini 4 Neon",
+        cost_input_per_m  = 3.00,
+        cost_output_per_m = 15.00,
+        context_window    = 1_000_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
+        requires_env      = "GOOGLE_API_KEY",
+    ),
+    "openai/gpt-6-luna": ModelSpec(
+        model_id          = "gpt-6-luna",
+        provider          = "openai",
+        tier              = 1,
+        label             = "GPT-6 Luna",
+        cost_input_per_m  = 0.10,
+        cost_output_per_m = 0.50,
+        context_window    = 272_000,   # short-rate limit; the page gives no larger window
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "code", "creative", "fast"},
+        requires_env      = "OPENAI_API_KEY",
+    ),
+    "openai/gpt-6-1-terra": ModelSpec(
+        model_id          = "gpt-6.1-terra",
+        provider          = "openai",
+        tier              = 1,
+        label             = "GPT-6.1 Terra",
+        cost_input_per_m  = 1.00,
+        cost_output_per_m = 5.00,
+        context_window    = 272_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context", "fast"},
+        requires_env      = "OPENAI_API_KEY",
+    ),
+    "openai/gpt-6-2-sol": ModelSpec(
+        model_id          = "gpt-6.2-sol",
+        provider          = "openai",
+        tier              = 2,
+        label             = "GPT-6.2 Sol",
+        cost_input_per_m  = 2.00,
+        cost_output_per_m = 10.00,
+        context_window    = 272_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
+        requires_env      = "OPENAI_API_KEY",
+    ),
+    "openai/gpt-6-3-astra": ModelSpec(
+        model_id          = "gpt-6.3-astra",
+        provider          = "openai",
+        tier              = 3,
+        label             = "GPT-6.3 Astra",
+        cost_input_per_m  = 8.00,
+        cost_output_per_m = 40.00,
+        context_window    = 272_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
+        requires_env      = "OPENAI_API_KEY",
+    ),
     "openai/gpt-4.1-mini": ModelSpec(
         model_id          = "gpt-4.1-mini",
         provider          = "openai",
@@ -328,6 +426,8 @@ MODELS: dict[str, ModelSpec] = {
         max_output        = 16_384,
         capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context", "fast"},
         requires_env      = "GOOGLE_API_KEY",
+        deprecated        = True,
+        replacement_key   = "google/gemini-3.8-flash",
     ),
     "anthropic/claude-sonnet-5-5": ModelSpec(
         model_id          = "claude-sonnet-5-5",
@@ -340,6 +440,8 @@ MODELS: dict[str, ModelSpec] = {
         max_output        = 16_384,
         capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
         requires_env      = "ANTHROPIC_API_KEY",
+        deprecated        = True,
+        replacement_key   = "anthropic/claude-sonnet-5-6",
     ),
     "deepseek/deepseek-reasoner": ModelSpec(
         model_id          = "deepseek-v4-pro",
@@ -412,6 +514,20 @@ MODELS: dict[str, ModelSpec] = {
         provider          = "anthropic",
         tier              = 3,
         label             = "Claude Opus 5.5",
+        cost_input_per_m  = 4.00,
+        cost_output_per_m = 20.00,
+        context_window    = 1_000_000,
+        max_output        = 16_384,
+        capabilities      = {"classification", "retrieval", "summary", "advisory", "reasoning", "code", "creative", "long_context"},
+        requires_env      = "ANTHROPIC_API_KEY",
+        deprecated        = True,
+        replacement_key   = "anthropic/claude-opus-5-6",
+    ),
+    "anthropic/claude-opus-5-6": ModelSpec(
+        model_id          = "claude-opus-5-6",
+        provider          = "anthropic",
+        tier              = 3,
+        label             = "Claude Opus 5.6",
         cost_input_per_m  = 4.00,
         cost_output_per_m = 20.00,
         context_window    = 1_000_000,

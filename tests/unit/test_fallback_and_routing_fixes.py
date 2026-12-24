@@ -29,7 +29,7 @@ async def test_stream_with_fallback_local_only_emits_actual_local_metadata(monke
     events = [
         ev async for ev in fallback_chain.stream_with_fallback(
             "Explain TEQSA",
-            force_model_key="anthropic/claude-sonnet-5-5",
+            force_model_key="anthropic/claude-sonnet-5-6",
         )
     ]
     token_events = [e for e in events if not e["done"]]
@@ -127,7 +127,7 @@ async def test_monthly_budget_cap_redirects_paid_cloud_calls_to_local_or_raises(
     # Default behaviour at cap: route to local free Ollama instead of spending over US$50
     resp = await fallback_chain.call_with_fallback(
         "Strategic analysis",
-        force_model_key="anthropic/claude-sonnet-5-5",
+        force_model_key="anthropic/claude-sonnet-5-6",
     )
     assert resp.provider == "ollama" and resp.cost_usd == 0.0
     assert called_models == ["ollama/llama3"]
@@ -137,7 +137,7 @@ async def test_monthly_budget_cap_redirects_paid_cloud_calls_to_local_or_raises(
     with pytest.raises(fallback_chain.BudgetExceededError):
         await fallback_chain.call_with_fallback(
             "Strategic analysis",
-            force_model_key="anthropic/claude-sonnet-5-5",
+            force_model_key="anthropic/claude-sonnet-5-6",
         )
 
 

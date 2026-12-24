@@ -37,9 +37,9 @@ LOCAL_VISION_MODELS: tuple = (
 )
 
 CLOUD_MODELS: dict = {
-    "anthropic": os.getenv("VISION_MODEL_ANTHROPIC", "claude-sonnet-5"),
-    "openai":    os.getenv("VISION_MODEL_OPENAI", "gpt-4o-mini"),
-    "google":    os.getenv("VISION_MODEL_GOOGLE", "gemini-2.0-flash"),
+    "anthropic": os.getenv("VISION_MODEL_ANTHROPIC", "claude-sonnet-5-6"),
+    "openai":    os.getenv("VISION_MODEL_OPENAI", "gpt-6-luna"),
+    "google":    os.getenv("VISION_MODEL_GOOGLE", "gemini-3.8-flash"),
 }
 
 DEFAULT_QUESTION = "Describe what is on this screen."
