@@ -1,0 +1,156 @@
+/* Pine Glass: warm editorial redesign of the Command Centre.
+   Dark pine glass by default, with a light "paper" theme (toggle in the top bar).
+   Loaded after command_centre.css, so it remaps the palette variables and restyles the shell. */
+
+:root,
+:root[data-theme="dark"] {
+  --font-sans: "Archivo", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --void: #07130f; --paper: #07130f; --bg: #07130f;
+  --surface: #0c1d17; --bg2: #0c1d17;
+  --raised: #10261e; --surface-2: #10261e; --bg3: #10261e;
+  --faint: #5f7a6c;
+  --teal: #5fd6a6; --blue: #7fb8d9; --amber: #e2b04a; --coral: #ff7a6b;
+  --gold: #e2b04a; --gold-soft: #efd08a; --gold-tint: rgba(226,176,74,.13);
+  --pine: #43c496; --pine-deep: #081711; --pine-tint: rgba(95,214,166,.12);
+  --ink: #f3efe2; --text: #f3efe2; --muted: #98a89d; --muted-2: #7d9086;
+  --line: rgba(230,215,160,.13); --line-soft: rgba(230,215,160,.08);
+  --line-strong: rgba(230,215,160,.28); --border: rgba(230,215,160,.16); --border-strong: rgba(230,215,160,.34);
+  --accent: #5fd6a6; --accent-strong: #e2b04a; --accent-weak: rgba(95,214,166,.13);
+  --green: #5fd6a6; --red: #ff7a6b; --yellow: #e2b04a;
+  --shadow-sm: 0 1px 2px rgba(0,0,0,.4); --shadow-md: 0 8px 28px rgba(0,0,0,.45); --shadow-lg: 0 18px 44px rgba(0,0,0,.55);
+  --panel-bg: rgba(10,24,19,.97); --panel-bg-2: rgba(14,32,25,.92);
+  --scrim: rgba(3,10,7,.66); --console-bg: rgba(3,10,7,.4);
+  --glass: linear-gradient(160deg, rgba(255,248,225,.07), rgba(255,248,225,.025));
+  --page-bg: radial-gradient(900px 600px at 12% -10%, rgba(95,214,166,.13), transparent 60%),
+             radial-gradient(800px 600px at 100% 5%, rgba(226,176,74,.11), transparent 60%);
+  --orb-idle: #e2b04a; --orb-run: #5fd6a6;
+  --card-radius: 18px;
+  --bar-bg: rgba(3,10,7,.72);
+}
+
+:root[data-theme="light"] {
+  --void: #f3f1ea; --paper: #f3f1ea; --bg: #f3f1ea;
+  --surface: #fffdf8; --bg2: #fffdf8;
+  --raised: #f6f3ea; --surface-2: #f6f3ea; --bg3: #f6f3ea;
+  --faint: #8a948c;
+  --teal: #2f8f6b; --blue: #3b6f8a; --amber: #b07d12; --coral: #b4402f;
+  --gold: #c28f1e; --gold-soft: #a9791a; --gold-tint: rgba(194,143,30,.14);
+  --pine: #1f4d3f; --pine-deep: #fffdf8; --pine-tint: rgba(31,77,63,.09);
+  --ink: #1d2a24; --text: #1d2a24; --muted: #6f7a72; --muted-2: #8a948c;
+  --line: #e4dfd0; --line-soft: #eee9da; --line-strong: #cfc8b2; --border: #e4dfd0; --border-strong: #cfc8b2;
+  --accent: #1f4d3f; --accent-strong: #c28f1e; --accent-weak: rgba(31,77,63,.1);
+  --green: #2f8f6b; --red: #b4402f; --yellow: #b07d12;
+  --shadow-sm: 0 1px 2px rgba(60,50,20,.08); --shadow-md: 0 8px 24px rgba(60,50,20,.1); --shadow-lg: 0 18px 44px rgba(60,50,20,.16);
+  --panel-bg: #fffdf8; --panel-bg-2: #fffdf8;
+  --scrim: rgba(40,36,24,.45); --console-bg: rgba(255,253,248,.0);
+  --glass: #fffdf8;
+  --page-bg: none;
+  --orb-idle: #c28f1e; --orb-run: #2f8f6b;
+  --bar-bg: rgba(255,253,248,.92);
+}
+
+body { background: var(--page-bg), var(--paper); }
+h1, h2, h3, .display, .serif { font-family: var(--font-display); font-weight: 600; letter-spacing: -.01em; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-color: var(--surface); }
+::selection { background: var(--pine-tint); color: var(--ink); }
+
+/* ---- Left rail: pill navigation ---- */
+.rail { background: var(--pine-deep); border-right: 1px solid var(--line); color: var(--ink); }
+:root[data-theme="dark"] .rail { background: rgba(8,23,17,.72); backdrop-filter: blur(20px); }
+.rail-mark { font-family: var(--font-display); font-weight: 600; font-size: 26px; color: var(--ink); }
+.rail-mark span { color: var(--gold); font-style: italic; }
+.rail-tag, .nav-label { color: var(--muted-2); }
+.rail-divider { background: var(--line); }
+.nav-item { border-radius: 999px; padding: 11px 15px; color: var(--muted); }
+.nav-item:hover { background: var(--pine-tint); color: var(--ink); }
+.nav-item.active { background: var(--pine); color: #06180f; }
+:root[data-theme="light"] .nav-item.active { color: #fffdf8; }
+.nav-item.active svg { color: currentColor; }
+.rail-card { background: var(--surface-2); border-color: var(--line); border-radius: 16px; color: var(--ink); }
+.rail-av { border-radius: 50%; background: linear-gradient(135deg, var(--gold), #e9cf8a); color: #2a1700; }
+
+/* ---- Top bar ---- */
+.topbar { background: transparent; border-bottom: 0; padding: 14px 28px; }
+.crumb { color: var(--muted-2); }
+.crumb b { color: var(--gold); }
+.theme-toggle { width: 36px; height: 34px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 15px; cursor: pointer; display: grid; place-items: center; }
+.theme-toggle:hover { border-color: var(--gold); color: var(--gold); }
+
+/* ---- Job tabs: editorial underline ---- */
+.job-tabs { gap: 22px; padding: 6px 28px 0; background: transparent; border-bottom: 1px solid var(--line); }
+.job-tab { background: none; border: 0; border-radius: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 9px 0; color: var(--muted); font-weight: 560; }
+.job-tab:hover { color: var(--ink); background: none; }
+.job-tab.on { color: var(--ink); border-bottom-color: var(--gold); background: none; box-shadow: none; }
+
+/* ---- Cards and buttons ---- */
+.td-card, .card, .pa-card, .intel-card, .delivery-card, .content-card, .kan-card, .dreamstate-card {
+  border-radius: var(--card-radius);
+}
+.td-card { background: var(--glass); border-color: var(--line); box-shadow: var(--shadow-md); backdrop-filter: blur(14px); }
+:root[data-theme="light"] .td-card { background: var(--surface); box-shadow: var(--shadow-sm); }
+.td-card.gold { border-color: color-mix(in srgb, var(--gold) 55%, transparent); }
+.td-h { font-family: var(--font-display); font-size: 17px; }
+.dp-btn, .td-go, .adv-toggle, .cost-pill-btn, .role-badge-btn, .daemon-pill, .apx-chip, .apx-send { border-radius: 999px; }
+.dp-btn.go, .td-go { border-color: var(--pine); color: var(--pine); }
+.dp-btn.go:hover, .td-go:hover { background: var(--pine); color: var(--paper); }
+:root[data-theme="light"] .dp-btn.go:hover, :root[data-theme="light"] .td-go:hover { color: #fffdf8; }
+.apx-send { background: var(--pine); color: #06180f; border-color: var(--pine); font-weight: 650; }
+:root[data-theme="light"] .apx-send { color: #fffdf8; }
+.apx-send:hover { background: var(--pine); filter: brightness(1.08); }
+.tp-box, .modal-head, .auth-modal, .cost-modal { border-radius: 22px; }
+
+/* ---- Today overview: greeting, glass hero, card column ---- */
+.pg-greet { padding: 6px 28px 14px; }
+.pg-greet h1 { font-family: var(--font-display); font-size: clamp(28px, 3.4vw, 42px); line-height: 1.05; font-weight: 600; letter-spacing: -.02em; }
+.pg-greet h1 em { color: var(--gold); }
+.pg-greet p { color: var(--muted); margin-top: 6px; font-size: 14px; }
+.apx-stage { padding: 0 28px 24px; gap: 22px; font-family: var(--font-sans); }
+.apx-field {
+  border: 1px solid var(--line); border-radius: 28px; overflow: hidden; box-shadow: var(--shadow-md);
+  background: radial-gradient(circle at 50% 42%, rgba(95,214,166,.09), transparent 62%), var(--glass);
+}
+/* The Radial is an instrument panel: it stays deep pine in both themes. */
+:root[data-theme="light"] .apx-field {
+  --ink: #f3efe2; --text: #f3efe2; --muted: #98a89d; --faint: #5f7a6c; --line: rgba(230,215,160,.14); --line-strong: rgba(230,215,160,.3);
+  --surface: #0c1d17; --surface-2: #10261e; --teal: #5fd6a6; --gold: #e2b04a; --accent: #5fd6a6; --console-bg: rgba(3,10,7,.4); --pine: #43c496;
+  background: radial-gradient(circle at 50% 42%, rgba(95,214,166,.1), transparent 62%), #07130f; border-color: #1c3a2f;
+}
+.apxo-hud .n { color: var(--gold); letter-spacing: .4em; }
+.apx-console { background: var(--console-bg); border-top-color: var(--line); }
+.apx-mic { border-color: color-mix(in srgb, var(--gold) 45%, transparent); }
+.apx-rail-r { background: transparent; border-left: 0; padding: 0; gap: 16px; }
+.apx-stage.engaged .apx-field { border-radius: 0; border-width: 0; }
+
+/* ---- Phone ---- */
+.phone-tabs { background: var(--panel-bg); border-top: 1px solid var(--line-strong); backdrop-filter: blur(18px); }
+.phone-tab.on { color: var(--gold); }
+.phone-tab .badge { background: var(--gold); color: #2a1d00; }
+@media (max-width: 900px) {
+  .pg-greet { padding: 4px 16px 10px; }
+  .apx-stage { padding: 0 14px 90px; }
+  .apx-field { border-radius: 22px; }
+  .topbar { padding: 10px 14px; }
+}
+
+/* ---- Dreamstate card and chips follow the theme ---- */
+.dreamstate-card { background: var(--glass); border-color: color-mix(in srgb, var(--gold) 45%, transparent); border-radius: var(--card-radius); box-shadow: var(--shadow-md); }
+:root[data-theme="light"] .dreamstate-card { background: var(--surface); box-shadow: var(--shadow-sm); }
+.dreamstate-chip.accent-blue b { color: var(--blue); }
+.apx-brand .w { font-family: var(--font-display); }
+
+/* Quick-capture bar */
+.td-cap { border-radius: 999px; padding-left: 16px; }
+.td-cap button { border-radius: 999px; }
+:root[data-theme="light"] .td-cap button { color: #fffdf8; }
+
+/* Primary buttons: dark label on the lighter dark-theme accent */
+:root[data-theme="dark"] .content-tab.active,
+:root[data-theme="dark"] .doc-btn.primary,
+:root[data-theme="dark"] .content-save,
+:root[data-theme="dark"] .docpv th { color: #06180f; }
+.adv-toggle { color: var(--muted); }
+
+/* Dark theme: labels on solid green buttons use the dark ink (white on light green is too faint). */
+:root[data-theme="dark"] [style*="background: var(--pine)"],
+:root[data-theme="dark"] .chk.on { color: #06180f !important; }

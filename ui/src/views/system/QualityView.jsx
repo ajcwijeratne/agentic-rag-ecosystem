@@ -344,7 +344,7 @@ function EcosystemBenchmarkCard({
             borderRadius: 8,
             border: "1px solid rgba(255,107,114,.35)",
             background: "rgba(255,107,114,.12)",
-            color: "#ffb4b8",
+            color: "var(--coral)",
             fontSize: 12,
           }}
         >
@@ -749,7 +749,7 @@ export function QualityView() {
               marginTop: 18,
               borderColor: "rgba(255,107,114,.35)",
               background: "rgba(255,107,114,.12)",
-              color: "#ffb4b8",
+              color: "var(--coral)",
               fontSize: 13,
             }}
           >

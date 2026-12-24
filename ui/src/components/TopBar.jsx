@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { API, assistantName } from "../api.js";
 import { jobOf, useAuth, useEventBus, usePolling, VIEW_LABELS } from "../context.jsx";
+import { getTheme, setTheme } from "../theme.js";
 import { fmtCost } from "./Shared.jsx";
 
 export function ApexMini() {
@@ -22,6 +23,27 @@ export function ApexMini() {
     >
       <canvas ref={cvRef} aria-hidden="true" />
       <span className="cap" ref={capRef} style={{ display: "none" }} />
+    </button>
+  );
+}
+
+function ThemeToggle() {
+  const [theme, setT] = useState(getTheme());
+  useEffect(() => {
+    const on = (e) => setT(e.detail);
+    window.addEventListener("cc-theme", on);
+    return () => window.removeEventListener("cc-theme", on);
+  }, []);
+  const next = theme === "dark" ? "light" : "dark";
+  return (
+    <button
+      type="button"
+      className="theme-toggle"
+      onClick={() => setTheme(next)}
+      title={`Switch to ${next} theme`}
+      aria-label={`Switch to ${next} theme`}
+    >
+      {theme === "dark" ? "☀" : "☾"}
     </button>
   );
 }
@@ -163,6 +185,8 @@ export function TopBar({ view, setView, sessionCost, voice, advanced, setAdvance
             {roleKey}
           </span>
         </button>
+
+        <ThemeToggle />
 
         {setAdvanced && (
           <button

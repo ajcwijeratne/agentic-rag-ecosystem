@@ -162,7 +162,7 @@ export function ConstitutionGuardView() {
               marginTop: 16,
               borderColor: "rgba(255,107,114,.38)",
               background: "rgba(255,107,114,.12)",
-              color: "#ffb4b8",
+              color: "var(--coral)",
               fontSize: 13,
             }}
           >

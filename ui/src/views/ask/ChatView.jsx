@@ -235,7 +235,7 @@ export function Bubble({ msg }) {
           wordBreak: "break-word",
           borderRadius: isUser ? "16px 16px 4px 16px" : "16px 16px 16px 4px",
           background: isUser ? "var(--pine)" : msg.error ? "rgba(255,107,114,.12)" : "var(--bg2)",
-          color: isUser ? "#f3f7f4" : msg.error ? "#ffb4b8" : "var(--text)",
+          color: isUser ? "#f3f7f4" : msg.error ? "var(--coral)" : "var(--text)",
           border: isUser
             ? "none"
             : msg.error
@@ -707,7 +707,7 @@ export function ChatView({
                 borderRadius: 10,
                 background: "rgba(255,107,114,.14)",
                 border: "1px solid rgba(255,107,114,.4)",
-                color: "#ffb4b8",
+                color: "var(--coral)",
                 fontSize: 13,
                 display: "flex",
                 justifyContent: "space-between",
@@ -958,7 +958,7 @@ export function ChatView({
                   border:
                     "1px solid " +
                     (voiceErr ? "rgba(255,107,114,.38)" : "rgba(244,178,63,.35)"),
-                  color: voiceErr ? "#ffb4b8" : "var(--gold-soft)",
+                  color: voiceErr ? "var(--coral)" : "var(--gold-soft)",
                 }}
               >
                 {voiceErr ? (

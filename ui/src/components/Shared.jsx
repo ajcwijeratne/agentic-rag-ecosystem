@@ -373,7 +373,7 @@ export class ApxErrorBoundary extends React.Component {
           style={{
             padding: "26px",
             fontFamily: "var(--font-mono)",
-            color: "#e4ecf7",
+            color: "var(--ink)",
             background: "#070e1c",
             height: "100vh",
             overflow: "auto",
@@ -381,7 +381,7 @@ export class ApxErrorBoundary extends React.Component {
         >
           <div
             style={{
-              color: "#f4b23f",
+              color: "var(--gold)",
               fontSize: 16,
               marginBottom: 12,
               letterSpacing: ".04em",
@@ -389,7 +389,7 @@ export class ApxErrorBoundary extends React.Component {
           >
             Command Centre hit an error while loading
           </div>
-          <div style={{ color: "#8fa0bd", fontSize: 12, marginBottom: 14 }}>
+          <div style={{ color: "var(--muted)", fontSize: 12, marginBottom: 14 }}>
             The rest of the app is fine. Refresh or inspect the trace below.
           </div>
           <pre

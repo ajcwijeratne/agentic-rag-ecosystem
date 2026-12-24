@@ -1027,7 +1027,19 @@ export function OverviewView({ setView, onDispatch, voice }) {
     };
   }, []);
 
+  const hr = new Date().getHours();
+  const greeting = hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
+
   return (
+    <>
+    {!engaged && (
+      <header className="pg-greet">
+        <h1>
+          {greeting}, <em>Aaron.</em>
+        </h1>
+        <p>Here is what needs you today.</p>
+      </header>
+    )}
     <div className={"apx-stage" + (engaged ? " engaged" : "")}>
       <div className="apx-field">
         <ApxOrbital
@@ -1046,5 +1058,6 @@ export function OverviewView({ setView, onDispatch, voice }) {
         <TodayBlocks t={today} setView={setView} />
       </aside>
     </div>
+    </>
   );
 }

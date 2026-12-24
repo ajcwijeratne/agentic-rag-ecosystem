@@ -18,7 +18,7 @@ const jsOptions = {
 };
 
 const cssOptions = {
-  entryPoints: [resolve(__dirname, "src/styles/command_centre.css")],
+  entryPoints: [resolve(__dirname, "src/styles/main.css")],
   outfile: resolve(__dirname, "dist/command_centre.css"),
   bundle: true,
   minify: true,

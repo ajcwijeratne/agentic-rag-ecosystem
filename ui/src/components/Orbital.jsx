@@ -11,6 +11,21 @@ const APX_CC = {
   blocked: { hex: "#ff6b72", rgb: "255,107,114" },
 };
 
+// Node colours follow the active theme (--orb-idle / --orb-run in pine_glass.css).
+const hexToRgb = (h) => {
+  const n = parseInt(h.replace("#", ""), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255].join(",");
+};
+const refreshOrbPalette = () => {
+  const cs = getComputedStyle(document.documentElement);
+  [["idle", "--orb-idle"], ["running", "--orb-run"]].forEach(([k, v]) => {
+    const hex = cs.getPropertyValue(v).trim();
+    if (/^#[0-9a-f]{6}$/i.test(hex)) APX_CC[k] = { hex, rgb: hexToRgb(hex) };
+  });
+};
+refreshOrbPalette();
+window.addEventListener("cc-theme", refreshOrbPalette);
+
 // Inner ring = primary daily surfaces; outer ring = systems & operations.
 export const APX_NODES = [
   { id: "chat", label: "Chat", ring: 1 },
