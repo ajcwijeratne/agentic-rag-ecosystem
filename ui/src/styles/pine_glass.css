@@ -150,3 +150,7 @@ h1, h2, h3, .display, .serif { font-family: var(--font-display); font-weight: 60
 :root[data-theme="dark"] .content-save,
 :root[data-theme="dark"] .docpv th { color: #06180f; }
 .adv-toggle { color: var(--muted); }
+
+/* Dark theme: labels on solid green buttons use the dark ink (white on light green is too faint). */
+:root[data-theme="dark"] [style*="background: var(--pine)"],
+:root[data-theme="dark"] .chk.on { color: #06180f !important; }
