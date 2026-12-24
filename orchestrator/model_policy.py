@@ -5,9 +5,9 @@ strong one. Until then every agent call took the cheapest capable model.
 
   draft   Content Studio production stages, department answers, and agent
           tool turns (the daemon and Apex chat).
-          AGENT_MODEL_DRAFT, default google/gemini-3.7-flash
+          AGENT_MODEL_DRAFT, default google/gemini-3.8-flash
   client  Client deliverables (every stage) and QA reviews.
-          AGENT_MODEL_CLIENT, default anthropic/claude-sonnet-5-5
+          AGENT_MODEL_CLIENT, default anthropic/claude-sonnet-5-6
 
 Set either to "auto" to hand that job back to the cost-ordered routing. A
 choice is used only when the model can run here: its key is set, independent
@@ -24,8 +24,8 @@ from typing import Any
 
 JOBS = ("draft", "client")
 DEFAULTS = {
-    "draft": "google/gemini-3.7-flash",
-    "client": "anthropic/claude-sonnet-5-5",
+    "draft": "google/gemini-3.8-flash",
+    "client": "anthropic/claude-sonnet-5-6",
 }
 ENV = {"draft": "AGENT_MODEL_DRAFT", "client": "AGENT_MODEL_CLIENT"}
 QA_SUBAGENTS = frozenset({"qa-brand-reviewer", "quality-reviewer"})

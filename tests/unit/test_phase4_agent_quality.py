@@ -24,12 +24,12 @@ import pytest
 def test_registry_current_models_and_dated_prices():
     from orchestrator.llm_registry import MODELS
 
-    for key in ("google/gemini-3.7-flash", "anthropic/claude-sonnet-5-5",
-                "anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5"):
+    for key in ("google/gemini-3.8-flash", "anthropic/claude-sonnet-5-6",
+                "anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-6"):
         assert key in MODELS
     assert "openai/gpt-4-turbo" not in MODELS and "openai/o1" not in MODELS
 
-    flash = MODELS["google/gemini-3.7-flash"]
+    flash = MODELS["google/gemini-3.8-flash"]
     assert flash.rates(on=date(2026, 12, 31)) == (0.75, 3.75)
     assert flash.rates(on=date(2027, 1, 1)) == (1.50, 7.50)
 
@@ -38,7 +38,7 @@ def test_registry_current_models_and_dated_prices():
     assert haiku.rates(input_tokens=150_000) == (0.50, 2.50)
     assert haiku.estimated_cost_usd(1_000_000, 0) == pytest.approx(0.50)   # over 100k: long rate
 
-    sonnet = MODELS["anthropic/claude-sonnet-5-5"]
+    sonnet = MODELS["anthropic/claude-sonnet-5-6"]
     assert sonnet.estimated_cost_usd(1_000_000, 1_000_000) == pytest.approx(12.0)
     assert MODELS["deepseek/deepseek-chat"].model_id == "deepseek-flash"
 
@@ -69,8 +69,8 @@ def test_policy_jobs():
 def test_policy_models_and_when_it_steps_aside(keys, monkeypatch):
     from orchestrator import cost_tracker, model_policy
 
-    assert model_policy.model_for("draft") == "google/gemini-3.7-flash"
-    assert model_policy.model_for("client") == "anthropic/claude-sonnet-5-5"
+    assert model_policy.model_for("draft") == "google/gemini-3.8-flash"
+    assert model_policy.model_for("client") == "anthropic/claude-sonnet-5-6"
 
     monkeypatch.setenv("AGENT_MODEL_DRAFT", "auto")
     assert model_policy.model_for("draft") is None
@@ -107,7 +107,7 @@ def test_agent_call_uses_the_job_model_and_falls_back_once(keys, monkeypatch):
 
     async def fake_call(**kw):
         calls.append(kw["force_model_key"])
-        if kw["force_model_key"] == "anthropic/claude-sonnet-5-5":
+        if kw["force_model_key"] == "anthropic/claude-sonnet-5-6":
             return _Resp(kw["force_model_key"], error="overloaded")
         return _Resp(kw["force_model_key"])
 
@@ -116,11 +116,11 @@ def test_agent_call_uses_the_job_model_and_falls_back_once(keys, monkeypatch):
     monkeypatch.setattr(wijerco_agent.cost_tracker, "record", lambda **k: None)
 
     out = asyncio.run(wijerco_agent.call_wijerco_agent("content_studio", "q", subagent="scriptwriter"))
-    assert calls == ["google/gemini-3.7-flash"] and out["model_job"] == "draft"
+    assert calls == ["google/gemini-3.8-flash"] and out["model_job"] == "draft"
 
     calls.clear()
     out = asyncio.run(wijerco_agent.call_wijerco_agent("content_studio", "q", subagent="qa-brand-reviewer"))
-    assert calls == ["anthropic/claude-sonnet-5-5", None]          # strong model failed, normal routing
+    assert calls == ["anthropic/claude-sonnet-5-6", None]          # strong model failed, normal routing
     assert out["error"] is None and "overloaded" in out["policy_fallback"]
 
     calls.clear()
@@ -132,9 +132,9 @@ def test_tool_turns_take_the_draft_model(keys, monkeypatch):
     from orchestrator import agent_executor
 
     monkeypatch.delenv("TOOL_MODEL_KEY", raising=False)
-    assert agent_executor._pick_tool_model("q", "", 2, None) == "google/gemini-3.7-flash"
-    assert agent_executor._pick_tool_model("q", "", 3, "anthropic/claude-sonnet-5-5") == "anthropic/claude-sonnet-5-5"
-    assert agent_executor._pick_tool_model("q", "", 1, None) != "google/gemini-3.7-flash"   # above the cap
+    assert agent_executor._pick_tool_model("q", "", 2, None) == "google/gemini-3.8-flash"
+    assert agent_executor._pick_tool_model("q", "", 3, "anthropic/claude-sonnet-5-6") == "anthropic/claude-sonnet-5-6"
+    assert agent_executor._pick_tool_model("q", "", 1, None) != "google/gemini-3.8-flash"   # above the cap
 
 
 def test_gemini_signature_goes_back_with_the_tool_call():
