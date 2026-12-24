@@ -1282,13 +1282,13 @@ export function Layout() {
                     style={{
                       fontSize: 12.5,
                       fontWeight: 600,
-                      color: "#eef4f0",
+                      color: "var(--ink)",
                       lineHeight: 1.25,
                     }}
                   >
                     WijerCo
                   </div>
-                  <div style={{ fontSize: 10.5, color: "#8fa89b", marginTop: 1 }}>
+                  <div style={{ fontSize: 10.5, color: "var(--muted-2)", marginTop: 1 }}>
                     Aaron Wijeratne
                   </div>
                 </div>
