@@ -128,7 +128,7 @@ h1, h2, h3, .display, .serif { font-family: var(--font-display); font-weight: 60
 .phone-tab .badge { background: var(--gold); color: #2a1d00; }
 @media (max-width: 900px) {
   .pg-greet { padding: 4px 16px 10px; }
-  .apx-stage { padding: 0 14px 90px; }
+  .apx-stage { padding: 0 14px 12px; }
   .apx-field { border-radius: 22px; }
   .topbar { padding: 10px 14px; }
 }
@@ -154,3 +154,6 @@ h1, h2, h3, .display, .serif { font-family: var(--font-display); font-weight: 60
 /* Dark theme: labels on solid green buttons use the dark ink (white on light green is too faint). */
 :root[data-theme="dark"] [style*="background: var(--pine)"],
 :root[data-theme="dark"] .chk.on { color: #06180f !important; }
+
+/* Phone: keep the focus ring on the active tab inside its button so it is not clipped by the bar. */
+.cc-phone .phone-tab:focus-visible { outline-offset: -4px !important; box-shadow: none !important; }
