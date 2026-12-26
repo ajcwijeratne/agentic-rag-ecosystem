@@ -20,6 +20,23 @@ from starlette.routing import WebSocketRoute
 
 REPO = Path(__file__).resolve().parents[2]
 
+
+def _flat_routes(routes):
+    """Yield (route, path, methods) with included routers flattened.
+
+    FastAPI 0.16x no longer flattens `include_router` into `app.routes`; included routers
+    appear as lazy wrappers. `iter_route_contexts` is its public way to walk them, with the
+    full prefixed path. Older FastAPI has nothing to flatten, so fall back to the plain list.
+    """
+    try:
+        from fastapi.routing import iter_route_contexts
+    except ImportError:
+        for r in routes:
+            yield r, getattr(r, "path", None), getattr(r, "methods", None)
+        return
+    for ctx in iter_route_contexts(routes):
+        yield ctx.original_route, ctx.path, ctx.methods
+
 EXPECTED_API_ROUTES = [
     ("/", ("GET",)),
     ("/agents", ("GET",)),
@@ -263,18 +280,19 @@ def test_facade_line_counts_and_subpackage_modules():
 def test_app_route_snapshot_and_total_count():
     from orchestrator.main import app
 
-    assert len(app.routes) >= 195
+    flat = list(_flat_routes(app.routes))
+    assert len(flat) >= 195
     api_routes = sorted(
-        {(r.path, tuple(sorted(r.methods or []))) for r in app.routes if isinstance(r, APIRoute)}
+        {(path, tuple(sorted(methods or []))) for r, path, methods in flat if isinstance(r, APIRoute)}
     )
     assert len(api_routes) >= 195
     missing = set(EXPECTED_API_ROUTES) - set(api_routes)
     assert not missing, f"Missing API routes: {sorted(missing)}"
 
-    ws_paths = {r.path for r in app.routes if isinstance(r, WebSocketRoute)}
+    ws_paths = {path for r, path, _ in flat if isinstance(r, WebSocketRoute)}
     assert "/voice/ws" in ws_paths
 
-    mount_paths = {r.path for r in app.routes if isinstance(r, Mount)}
+    mount_paths = {path for r, path, _ in flat if isinstance(r, Mount)}
     assert "/app" in mount_paths
 
 
@@ -283,8 +301,8 @@ def test_dashboard_router_snapshot_and_reexports():
 
     dash_routes = sorted(
         {
-            (r.path, tuple(sorted(r.methods or [])))
-            for r in dash.router.routes
+            (path, tuple(sorted(methods or [])))
+            for r, path, methods in _flat_routes(dash.router.routes)
             if isinstance(r, APIRoute)
         }
     )
