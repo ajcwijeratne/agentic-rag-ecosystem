@@ -293,3 +293,10 @@ def test_daemon_waits_when_a_production_is_busy(monkeypatch):
     monkeypatch.setattr(production, "advance", busy)
     out = asyncio.run(daemon._dispatch_production({"target_id": "p1"}))
     assert out["deferred"] is True and out["ok"] is False
+
+
+def test_openai_token_limit_name_by_model():
+    from common.openai_params import token_limit
+    assert token_limit("gpt-4.1", 100) == {"max_tokens": 100}
+    assert token_limit("gpt-6-luna", 100) == {"max_completion_tokens": 100}
+    assert token_limit("gpt-6.2-sol", 100) == {"max_completion_tokens": 100}
