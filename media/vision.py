@@ -27,6 +27,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from common.openai_params import token_limit
+
 OLLAMA_URL: str = os.getenv("OLLAMA_BASE_URL", os.getenv("OLLAMA_URL", "http://localhost:11434"))
 VISION_PROVIDER: str = os.getenv("VISION_PROVIDER", "auto").lower()
 VISION_TIMEOUT: float = float(os.getenv("VISION_TIMEOUT_S", "120"))
@@ -151,7 +153,7 @@ async def _ask_openai(model: str, image: bytes, question: str) -> str:
     client = openai.AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY", ""))
     resp = await client.chat.completions.create(
         model=model,
-        max_tokens=600,
+        **token_limit(model, 600),
         messages=[{"role": "user", "content": [
             {"type": "text", "text": question},
             {"type": "image_url", "image_url": {

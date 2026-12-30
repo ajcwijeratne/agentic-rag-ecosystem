@@ -23,6 +23,7 @@ from typing import Any, AsyncGenerator
 
 import httpx
 
+from common.openai_params import token_limit
 from .llm_registry import ModelSpec, MODELS
 from .token_optimizer import OptimizationResult, pick_model, rough_token_count
 
@@ -205,7 +206,7 @@ async def _call_openai(model_id: str, system: str, user: str, history: list[dict
         resp = await client.chat.completions.create(
             model      = model_id,
             messages   = messages,
-            max_tokens = max_tokens,
+            **token_limit(model_id, max_tokens),
         )
     finally:
         await _close_sdk_client(client)
