@@ -153,7 +153,10 @@ async def _local_after(class_name: str, title: str, question: str) -> str:
         with guard.scope("golden"):
             built = await build_spoken(question, [], name="Apex", max_sentences=3, now=NOW)
             local = guard.requires_local()
-        return f"{'LOCAL' if local else 'CLOUD-OK'}: {built['system'].count(title)} mention(s) of {title}"
+            seen = sorted(guard._SCOPE.get().seen)
+        classes = [r.get("data_class") for r in built["records"]]
+        return (f"{'LOCAL' if local else 'CLOUD-OK'}: {built['system'].count(title)} mention(s) of {title}"
+                f" (guard saw {seen}; record classes {classes})")
     finally:
         records.set_status(rid, "dismissed")
 
