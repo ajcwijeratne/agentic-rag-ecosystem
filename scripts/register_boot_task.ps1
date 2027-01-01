@@ -6,7 +6,8 @@
 #
 # Windows asks for the account password in its own secure prompt. The password
 # goes straight to Task Scheduler; it is never written to a file or a log.
-# Re-running is safe: the existing task is replaced only if the new one registers\n# (a wrong password leaves the old task untouched), and the startup file is
+# Re-running is safe: the existing task is replaced only if the new one registers
+# (a wrong password leaves the old task untouched), and the startup file is
 # only changed once.
 #
 # What it does:
@@ -68,4 +69,5 @@ if (Test-Path $bat) {
 } else {
     Write-Host "[skip] no autostart-wijerco.bat in the Startup folder." -ForegroundColor DarkGray
 }
+
 
