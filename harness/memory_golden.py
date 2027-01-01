@@ -145,8 +145,13 @@ async def _local_after(class_name: str, title: str, question: str) -> str:
     """Seed one open commitment of a data class, build the spoken context, and
     report whether the Guard would keep the answer on the local model."""
     from orchestrator import guard, records
+    from orchestrator import context_builder
     from orchestrator.context_builder import build_spoken
 
+    async def _no_memory_hits(*_a, **_k):  # only the records decide here, as when recall is slow
+        return []
+
+    context_builder.memory_hits = _no_memory_hits
     rid = records.upsert_record("commitment", f"golden-{class_name}", title=title, data_class=class_name,
                                 owner="me", due_at="2026-11-25")
     try:
