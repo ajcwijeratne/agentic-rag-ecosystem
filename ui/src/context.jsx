@@ -155,6 +155,7 @@ export const JOBS = [
     tabs: [
       ["admin", "Health and cost"],
       ["constitution", "Constitution & Guard"],
+      ["ledger", "Ledger"],
       ["quality", "Quality"],
       ["kb", "Knowledge"],
       ["trace", "Routing"],
@@ -174,6 +175,7 @@ export const VIEW_LABELS = {
   "harness-proposals": "Self-improve proposals",
   connections: "Connections",
   constitution: "Constitution & Guard",
+  ledger: "Ledger",
   overview: "Overview",
   chat: "Chat",
   approvals: "Approvals",

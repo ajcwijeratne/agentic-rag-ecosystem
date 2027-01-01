@@ -19,9 +19,9 @@ const TIER_BADGES = {
   human: ["st-fail", "Human only"],
 };
 
-export function ConstitutionGuardView() {
+export function ConstitutionGuardView({ initialSection = "rules" }) {
   const { isLive } = useEventBus();
-  const [section, setSection] = useState("rules"); // rules | tools | actions | ledger
+  const [section, setSection] = useState(initialSection); // rules | tools | actions | ledger
   const [constitution, setConstitution] = useState(null);
   const [toolsData, setToolsData] = useState(null);
   const [actions, setActions] = useState(null);

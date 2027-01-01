@@ -73,15 +73,24 @@ async def memory_hits(query: str, k: int = MEMORY_HITS) -> list[dict[str, Any]]:
 
 
 def _note_with_guard(hits: list[dict], used_records: list[dict]) -> None:
+    """Tell the Guard what is going into the prompt. Records and memory hits
+    are noted separately, so a problem with one never hides the other's data
+    class (work and home content must keep the answer on the local model)."""
     try:
         from . import guard
-
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        guard.note_context([{"data_class": r.get("data_class") or "personal", "origin": "records"}
+                            for r in used_records])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not note records with the Guard: %s", exc)
+    try:
         chunks = [{"data_class": h.get("data_class"), "origin": h.get("origin") or h.get("store"),
                    "text": h.get("content")} for h in hits]
-        chunks += [{"data_class": r.get("data_class") or "personal", "origin": "records"} for r in used_records]
         guard.note_context([c for c in chunks if c.get("data_class") or c.get("origin")])
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not note memory hits with the Guard: %s", exc)
 
 
 def render_chunks(rag_context: list | None, per_chunk: int = 700) -> str:

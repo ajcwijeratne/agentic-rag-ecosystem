@@ -1406,6 +1406,7 @@ export function Layout() {
             {view === "brief" && <BriefView setView={setView} />}
             {view === "connections" && <ConnectionsView />}
             {view === "constitution" && <ConstitutionGuardView />}
+            {view === "ledger" && <ConstitutionGuardView initialSection="ledger" />}
             {view === "harness-proposals" && <HarnessView />}
             {view === "departments" && <DepartmentsView />}
             {view === "admin" && <AdminView />}

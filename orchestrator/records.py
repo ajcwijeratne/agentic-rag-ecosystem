@@ -349,7 +349,7 @@ def _local_date(value: str | None) -> date | None:
 
 def _brief(r: dict) -> dict[str, Any]:
     keep = ("record_id", "kind", "title", "detail", "owner", "counterparty", "due_at", "start_at", "end_at",
-            "status", "source_item_id")
+            "status", "source_item_id", "data_class")
     out = {k: r.get(k) for k in keep}
     meta = r.get("meta") or {}
     for k in ("location", "link", "attendees", "all_day", "direction"):
