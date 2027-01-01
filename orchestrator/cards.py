@@ -11,7 +11,7 @@ facts never appear, because the facts come from operating.list_project_memory.
 Each card carries the data classes of what it used, so the Guard can keep a
 work-only card on the local model.
 
-Written to the vault as read-only notes under 13_Command Centre/Cards/ once a
+Written to the vault as read-only notes under 07_Command_Centre/Cards/ once a
 day (write_cards_to_vault), and read aloud by voice ("tell me about ...").
 """
 
@@ -31,7 +31,7 @@ from . import operating, records
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-VAULT_DIR = "13_Command Centre/Cards"
+VAULT_DIR = "07_Command_Centre/Cards"
 MIN_CONTACTS_FOR_NOTE = 2
 MAX_PER_SECTION = 8
 

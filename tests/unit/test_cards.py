@@ -120,7 +120,7 @@ def test_vault_notes_are_written_for_regular_contacts_and_projects(world, tmp_pa
     vault = tmp_path / "vault"
     vault.mkdir()
     out = world["cards"].write_cards_to_vault(vault)
-    base = vault / "13_Command Centre" / "Cards"
+    base = vault / "07_Command_Centre" / "Cards"
     assert out["people"] == 2 and out["projects"] == 1  # Person B owes something, so has a note
     note = (base / "People" / "Person A.md").read_text(encoding="utf-8")
     assert note.startswith("> Read-only card") and "Send the workshop agenda" in note
@@ -133,7 +133,7 @@ def test_a_person_seen_once_with_nothing_owed_gets_no_note(world, tmp_path):
     vault = tmp_path / "vault"
     vault.mkdir()
     world["cards"].write_cards_to_vault(vault)
-    assert not (vault / "13_Command Centre" / "Cards" / "People" / "Once Only.md").exists()
+    assert not (vault / "07_Command_Centre" / "Cards" / "People" / "Once Only.md").exists()
 
 
 def test_no_vault_means_no_cards_and_no_error(world, tmp_path):
