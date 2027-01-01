@@ -6,7 +6,7 @@
 #
 # Windows asks for the account password in its own secure prompt. The password
 # goes straight to Task Scheduler; it is never written to a file or a log.
-# Re-running is safe: the existing task is replaced and the startup file is
+# Re-running is safe: the existing task is replaced only if the new one registers\n# (a wrong password leaves the old task untouched), and the startup file is
 # only changed once.
 #
 # What it does:
@@ -32,18 +32,15 @@ $repeat  = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -Repetiti
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
 
-if (Get-ScheduledTask -TaskName "Apex Keepalive" -ErrorAction SilentlyContinue) {
-    Unregister-ScheduledTask -TaskName "Apex Keepalive" -Confirm:$false
-}
 try {
     Register-ScheduledTask -TaskName "Apex Keepalive" -Action $action -Trigger @($startup, $repeat) `
         -Settings $settings -User $cred.UserName -Password $cred.GetNetworkCredential().Password `
-        -RunLevel Limited `
+        -RunLevel Limited -Force `
         -Description "Starts Apex orchestrator, core agents, daemon and Telegram bot if not running, at startup and every 2 minutes, with or without a sign-in. Never stops anything." | Out-Null
     Write-Host "[ok] Apex Keepalive will now run at startup without a sign-in." -ForegroundColor Green
 } catch {
     Write-Host "[failed] $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "The old task was removed; re-run this script or tell Claude." -ForegroundColor Yellow
+    Write-Host "Nothing was changed: the existing Apex Keepalive task is still in place. Check the password and re-run, or tell Claude." -ForegroundColor Yellow
     exit 1
 }
 
@@ -71,3 +68,4 @@ if (Test-Path $bat) {
 } else {
     Write-Host "[skip] no autostart-wijerco.bat in the Startup folder." -ForegroundColor DarkGray
 }
+
