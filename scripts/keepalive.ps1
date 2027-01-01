@@ -1,12 +1,12 @@
-# =============================================================================
+﻿# =============================================================================
 # Keep-alive (Windows). Run every 2 minutes and at logon by the "Apex Keepalive"
 # scheduled task. For each core web service (orchestrator on 8000 and the three
 # agents on 8001-8003) it checks whether anything is listening on the port and,
 # if not, starts that one service the same way scripts\start_all.ps1 does.
 #
 # It NEVER stops or restarts anything that is running, so unlike start_all.ps1
-# it is safe to run repeatedly. The daemon and Telegram bot are not handled
-# here (the Startup-folder autostart-wijerco.bat and watchdog cover those).
+# it is safe to run repeatedly. The daemon and Telegram bot are started once if
+# missing, by scripts\ensure_channels.ps1 (called at the end of this script).
 # Log: logs\keepalive.log
 # =============================================================================
 
@@ -44,3 +44,7 @@ foreach ($s in $services) {
     $proc.Id | Out-File "logs\$($s.Name).pid" -Encoding ASCII
     Add-Content "logs\keepalive.log" "$(Get-Date -Format o) port $($s.Port) was not listening; started $($s.Name) (pid $($proc.Id))"
 }
+
+# Daemon + Telegram bot: started once if missing (see ensure_channels.ps1).
+& "$PSScriptRoot\ensure_channels.ps1"
+
